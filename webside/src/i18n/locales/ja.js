@@ -175,6 +175,8 @@ export default {
       buyer: "購入者",
       emptyDescription: "値下げ交渉のデータがまだ取得されていません",
       discountText: "元値より {off}% 安い",
+      remainHM: "残り {h}時間 {m}分",
+      remainM: "残り {m}分",
       decidedAccepted: "このリクエストは既に承諾済み（売る）です。再操作は不要です",
       decidedRejected: "このリクエストは既に拒否済み（売らない）です。再操作はできません",
       decidedExpired: "このリクエストは期限切れ / 取消済みのため、操作できません",

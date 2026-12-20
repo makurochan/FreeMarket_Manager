@@ -3,7 +3,7 @@
     :model-value="visible"
     @update:model-value="onVisibleChange"
     :title="dialogTitle"
-    width="720px"
+    width="760px"
     align-center
     destroy-on-close
     class="desired-price-dialog"
@@ -49,55 +49,49 @@
           </div>
         </div>
 
-        <!-- 同一件商品的全部买家请求集中在这一张表里，逐条同意 / 拒绝 -->
+        <!-- 同一件商品的全部买家请求集中在这里，逐条同意 / 拒绝 -->
         <div class="section-title">{{ t('dialogs.desiredPrice.offerList', { count: offers.length }) }}</div>
-        <el-table :data="offers" border size="small" class="other-offers" row-key="key">
-          <el-table-column :label="t('dialogs.desiredPrice.buyer')" min-width="190">
-            <template #default="{ row }">
-              <div class="buyer-row">
-                <el-avatar v-if="row.buyer_photo" :src="row.buyer_photo" :size="32" />
-                <el-avatar v-else :size="32">{{ (row.buyer_username || '?').slice(0, 1) }}</el-avatar>
-                <div class="buyer-meta">
-                  <div class="buyer-name">{{ row.buyer_username || '-' }}</div>
-                  <div class="buyer-stats">
-                    <span v-if="row.buyer_score">
-                      <el-icon class="rating-icon"><Star /></el-icon>
-                      {{ row.buyer_score }} {{ t('dialogs.desiredPrice.starUnit') }}
-                    </span>
-                    <span v-if="row.buyer_reviews_count != null">
-                      · {{ t('dialogs.desiredPrice.reviews') }} {{ row.buyer_reviews_count }}
-                    </span>
-                  </div>
+        <div class="offer-list">
+          <div
+            v-for="row in offers"
+            :key="row.key"
+            class="offer-row"
+            :class="{ 'offer-row--pending': row.status === 'PENDING' }"
+          >
+            <div class="buyer-row">
+              <el-avatar v-if="row.buyer_photo" :src="row.buyer_photo" :size="40" />
+              <el-avatar v-else :size="40">{{ (row.buyer_username || '?').slice(0, 1) }}</el-avatar>
+              <div class="buyer-meta">
+                <div class="buyer-name">{{ row.buyer_username || '-' }}</div>
+                <div class="buyer-stats">
+                  <span v-if="row.buyer_score">
+                    <el-icon class="rating-icon"><Star /></el-icon>
+                    {{ row.buyer_score }} {{ t('dialogs.desiredPrice.starUnit') }}
+                  </span>
+                  <span v-if="row.buyer_reviews_count != null">
+                    · {{ t('dialogs.desiredPrice.reviews') }} {{ row.buyer_reviews_count }}
+                  </span>
                 </div>
               </div>
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('onSaleItems.desiredPrice')" width="120" align="right">
-            <template #default="{ row }">
-              <div class="amount">¥{{ formatYen(row.price) }}</div>
+            </div>
+            <div class="offer-price">
+              <div class="offer-amount">¥{{ formatYen(row.price) }}</div>
               <div v-if="discountText(row.price)" class="discount-text">{{ discountText(row.price) }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('dialogs.desiredPrice.replyDeadline')" width="140">
-            <template #default="{ row }">{{ displayTs(row.expire_time_ms) }}</template>
-          </el-table-column>
-          <el-table-column :label="t('common.status')" width="86" align="center">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.status === 'PENDING' ? 'warning' : 'info'">
-                {{ stateLabel(row.status) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column
-            v-if="$can('notifications:price_offer') || $can('todos:price_offer')"
-            :label="t('common.operate')"
-            width="150"
-            align="center"
-          >
-            <template #default="{ row }">
-              <template v-if="row.status === 'PENDING'">
+            </div>
+            <div class="offer-deadline">
+              <div v-if="row.status === 'PENDING' && remainText(row.expire_time_ms)" class="remain-text">
+                {{ remainText(row.expire_time_ms) }}
+              </div>
+              <div class="deadline-ts">
+                {{ t('dialogs.desiredPrice.replyDeadline') }} {{ displayTs(row.expire_time_ms) }}
+              </div>
+            </div>
+            <div class="offer-actions">
+              <template
+                v-if="row.status === 'PENDING'
+                  && ($can('notifications:price_offer') || $can('todos:price_offer'))"
+              >
                 <el-button
-                  size="small"
                   type="danger"
                   plain
                   :loading="acting === `${row.key}:reject`"
@@ -105,16 +99,18 @@
                   @click="decide(row, 'reject')"
                 >{{ t('dialogs.desiredPrice.rejectShort') }}</el-button>
                 <el-button
-                  size="small"
                   type="success"
                   :loading="acting === `${row.key}:accept`"
                   :disabled="busy"
                   @click="decide(row, 'accept')"
                 >{{ t('dialogs.desiredPrice.acceptShort') }}</el-button>
               </template>
-            </template>
-          </el-table-column>
-        </el-table>
+              <el-tag v-else :type="stateTagType(row.status)" effect="light">
+                {{ stateLabel(row.status) }}
+              </el-tag>
+            </div>
+          </div>
+        </div>
       </template>
       <template v-else-if="!loading">
         <el-empty :description="t('dialogs.desiredPrice.emptyDescription')" />
@@ -186,6 +182,8 @@ const itemUrl = computed(() =>
 
 const dialogTitle = computed(() => {
   const base = t('dialogs.desiredPrice.dialogTitle')
+  // 商品卡片里已有商品名，标题不再重复
+  if (detail.value) return base
   if (props.itemName) return `${base} · ${props.itemName}`
   if (detail.value?.item_name) return `${base} · ${detail.value.item_name}`
   return `${base} · ${itemId.value || ''}`
@@ -231,6 +229,26 @@ function stateLabel(state) {
     EXPIRED: t('dialogs.desiredPrice.stateExpired'),
   }
   return map[state] || state || '-'
+}
+
+function stateTagType(state) {
+  if (state === 'PENDING') return 'warning'
+  if (state === 'ACCEPTED') return 'success'
+  if (state === 'REJECTED') return 'danger'
+  return 'info'
+}
+
+// 剩余时间每 30 秒走一次，弹窗开着时才计时
+const now = ref(Date.now())
+let nowTimer = null
+function remainText(ms) {
+  const left = Number(ms || 0) - now.value
+  if (!ms || left <= 0) return ''
+  const h = Math.floor(left / 3600000)
+  const m = Math.floor((left % 3600000) / 60000)
+  return h > 0
+    ? t('dialogs.desiredPrice.remainHM', { h, m })
+    : t('dialogs.desiredPrice.remainM', { m })
 }
 
 function itemStatusLabel(s) {
@@ -389,7 +407,20 @@ function onVisibleChange(v) {
 onBeforeUnmount(() => {
   closeBrowserSilently()
   desiredOverlay.dispose()
+  clearInterval(nowTimer)
 })
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    clearInterval(nowTimer)
+    nowTimer = null
+    if (!open) return
+    now.value = Date.now()
+    nowTimer = setInterval(() => { now.value = Date.now() }, 30000)
+  },
+  { immediate: true },
+)
 
 watch(
   () => [props.modelValue, props.itemId],
@@ -416,25 +447,27 @@ watch(
 }
 .item-card {
   display: flex;
-  gap: 12px;
-  padding: 12px;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
   border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  background: var(--el-bg-color-page);
+  border-radius: 10px;
+  background: var(--el-fill-color-light);
 }
 .item-thumb {
-  width: 72px;
-  height: 72px;
-  border-radius: 6px;
+  width: 84px;
+  height: 84px;
+  border-radius: 8px;
   flex-shrink: 0;
 }
 .item-meta {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 .item-name {
+  font-size: 15px;
   font-weight: 600;
   color: var(--el-text-color-primary);
   word-break: break-all;
@@ -446,38 +479,65 @@ watch(
   gap: 8px;
 }
 .amount {
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 700;
   color: var(--el-color-danger);
-}
-.discount-text {
-  color: var(--el-color-warning);
-  font-size: 12px;
 }
 .status-tag {
   flex-shrink: 0;
 }
 .item-link {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+}
+.item-link a {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+.item-link a:hover {
+  text-decoration: underline;
 }
 .section-title {
-  margin: 16px 0 8px;
+  margin: 18px 0 10px;
   font-weight: 600;
   color: var(--el-text-color-primary);
+}
+.offer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.offer-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px 170px 150px;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-left: 3px solid var(--el-border-color);
+  border-radius: 8px;
+  background: var(--el-bg-color);
+}
+.offer-row--pending {
+  border-left-color: var(--el-color-warning);
 }
 .buyer-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-width: 0;
 }
 .buyer-meta {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
 .buyer-name {
   font-weight: 600;
   color: var(--el-text-color-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .buyer-stats {
   font-size: 12px;
@@ -491,12 +551,54 @@ watch(
   color: var(--el-color-warning);
   vertical-align: -2px;
 }
-.other-offers :deep(.el-table__cell) {
-  vertical-align: middle;
+.offer-price {
+  text-align: right;
+}
+.offer-amount {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--el-color-danger);
+}
+.discount-text {
+  margin-top: 2px;
+  color: var(--el-color-warning);
+  font-size: 12px;
+}
+.offer-deadline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.remain-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-color-warning);
+}
+.offer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.offer-actions .el-button + .el-button {
+  margin-left: 0;
 }
 .dialog-footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+@media (max-width: 768px) {
+  .offer-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px 12px;
+  }
+  .offer-deadline {
+    grid-column: 1;
+  }
+  .offer-actions {
+    grid-column: 2;
+  }
 }
 </style>

@@ -107,6 +107,16 @@ def _same_choice(picked: str, shown: Optional[str], options: List[str]) -> bool:
     return hits == [picked]
 
 
+def _resolve_option(target: str, options: List[str]) -> str:
+    """所选项在弹层里的实际名字。同名直接用；前端列的另一家配送会社的选项取自 App 的固定清单，
+    与网页写法可能差一个括号注记（「宅急便（EAZY）」/「宅急便」），去掉括号后**唯一**对得上也算。"""
+    if target in options:
+        return target
+    norm = lambda s: re.sub(r"（[^）]*）|[\sの]", "", s or "")  # noqa: E731
+    hits = [o for o in options if norm(o) and norm(o) == norm(target)]
+    return hits[0] if len(hits) == 1 else target
+
+
 async def _select_row(
     page: Any,
     row: str,
@@ -129,6 +139,7 @@ async def _select_row(
     if carrier:
         await ensure_sheet_carrier(page, carrier, element_timeout_ms=element_timeout_ms)
     options = await sheet_options(page)
+    target = _resolve_option(target, options)
     detail = (await sheet_option_details(page)).get(target)
     if detail and (detail.get("disabled") or conflicts_with(detail, paired_with)):
         await close_sheet(page)
@@ -209,6 +220,9 @@ async def ship_yahoo_item(
         result["filled"]["size"], size_options = await _select_row(
             page, ROW_SIZE, size, element_timeout_ms=element_timeout_ms, carrier=carrier
         )
+        if carrier:
+            # 换配送会社会重置发货表单（雅虎自己的提示），品名可能一起回到默认值，再填一遍
+            await _fill_item_name(page, item_name, element_timeout_ms=element_timeout_ms)
         result["filled"]["location"], location_options = await _select_row(
             page,
             ROW_LOCATION,
@@ -386,37 +400,3 @@ async def change_ship_location(
         raise RuntimeError(f"已切换到「{target}」，但没读到该场所的配送コード")
     data["item_id"] = str(item_id).strip()
     return data
-
-
-async def fetch_carrier_ship_options(
-    account_id: int,
-    *,
-    item_id: str,
-    carrier: str,
-    page_load_timeout_ms: int = DEFAULT_PAGE_LOAD_TIMEOUT_MS,
-    element_timeout_ms: int = DEFAULT_ELEMENT_TIMEOUT_MS,
-) -> Dict[str, Any]:
-    """换成另一家配送会社后的「サイズ / 発送場所」可选项（只读，不提交）。
-
-    选项只有在页面上真的换过承运商才看得到，所以不并进常规的详情抓取——那样每次预抓
-    都要在交易页上切一遍承运商；只在用户点了「配送会社の変更」时按需读这一次。
-    """
-    vendor = normalize_carrier(carrier)
-    if not vendor:
-        raise ValueError("未指定配送会社")
-    async with yahoo_automation_browser(
-        int(account_id), start_url=yahoo_trade_url(item_id)
-    ) as (mgr, key):
-        page = await mgr.active_tab_page(key)
-        await wait_ready(page, page_load_timeout_ms)
-        if not (await submit_button_state(page)).get("text"):
-            raise RuntimeError("该交易当前没有发货表单（可能已发行配送コード或不在待发货阶段），不能改配送会社")
-        opts = await _read_options(page, element_timeout_ms=element_timeout_ms, carrier=vendor)
-    return {
-        "item_id": str(item_id).strip(),
-        "carrier": vendor,
-        "size_options": opts["size"],
-        "location_options": opts["location"],
-        "size_option_details": opts["size_details"],
-        "location_option_details": opts["location_details"],
-    }

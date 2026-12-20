@@ -175,6 +175,8 @@ export default {
       buyer: "买家",
       emptyDescription: "尚未捕获到降价请求数据",
       discountText: "较原价低 {off}%",
+      remainHM: "剩余 {h} 小时 {m} 分",
+      remainM: "剩余 {m} 分",
       decidedAccepted: "此请求已同意（売る）, 无需再次操作",
       decidedRejected: "此请求已拒绝（売らない）, 无法再次操作",
       decidedExpired: "此请求已过期 / 已撤回, 无法再操作",

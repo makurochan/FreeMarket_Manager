@@ -175,6 +175,8 @@ export default {
       buyer: "Buyer",
       emptyDescription: "No price offer data captured yet",
       discountText: "{off}% off original price",
+      remainHM: "{h}h {m}m left",
+      remainM: "{m}m left",
       decidedAccepted: "This request has been accepted (Sell). No further action needed.",
       decidedRejected: "This request has been rejected (Sell No). No further action possible.",
       decidedExpired: "This request has expired / been withdrawn and cannot be acted on.",

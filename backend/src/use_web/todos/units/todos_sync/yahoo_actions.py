@@ -15,20 +15,17 @@ from typing import Any, Dict
 from fastapi import HTTPException
 
 from .....use_yahoo.todos import (
-    fetch_yahoo_carrier_options,
     fetch_yahoo_todo_detail,
     finish_yahoo_wait_reply_todo,
     get_cached_yahoo_todo_detail,
     notify_yahoo_todo_shipped,
     send_yahoo_todo_message,
-    ship_yahoo_todo,
 )
 from .....web_drive.core.account_serial_queue import (
     queue_key_for_mercari_account,
     run_mercari_serial_async,
 )
 from ..todos_models import (
-    YahooCarrierOptionsRequest,
     YahooShipQrRequest,
     YahooShipRequest,
     YahooTradeMessageRequest,
@@ -100,61 +97,59 @@ def yahoo_trade_detail_cache_endpoint(todo_id: int) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-async def yahoo_carrier_options_endpoint(
-    todo_id: int, req: YahooCarrierOptionsRequest
+async def yahoo_ship_endpoint(
+    todo_id: int, req: YahooShipRequest, claims: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """「配送会社の変更」：读换成另一家配送会社后的「サイズ / 発送場所」可选项（不提交）。"""
+    """网页发货：校验后入队 ``todos.ship_code``，立即返回。
+
+    （可选）配送会社の変更 → サイズ → 発送場所 → 发行配送コード 整条在后台一次做完，与煤炉
+    「需选发货地」的尺寸同一个任务类型。品名在入队前就校验，免得排到了才发现要改。
+    """
+    from .....task_queue import TaskDuplicateError, submit_task
+    from .....task_queue.registry import TODOS_SHIP_CODE
+    from .....use_yahoo.app_api import (
+        is_post_box_method,
+        resolve_ship_method,
+        validate_contents_name,
+    )
     from .....web_drive.yahoo_trade import normalize_carrier
 
-    try:
-        carrier = normalize_carrier(req.carrier)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    return await _run(todo_id, lambda: fetch_yahoo_carrier_options(int(todo_id), carrier))
-
-
-async def yahoo_ship_endpoint(todo_id: int, req: YahooShipRequest) -> Dict[str, Any]:
-    """提交发货信息并发行配送コード（``dry_run`` 只校验不提交）。
-
-    尺寸是 ゆうパケットポスト / mini 时由 ``ship_yahoo_todo`` 自动改走 App API；网页尺寸
-    仍要求 ``location``，这里先拦一道，免得把空字符串带进页面自动化再报一个含糊的错。
-    """
-    from .....use_yahoo.app_api import is_post_box_method, resolve_ship_method
-
+    aid, todo = _yahoo_todo_of(todo_id)
     try:
         via_app = is_post_box_method(resolve_ship_method(req.size))
     except ValueError:
         via_app = False
-    if not via_app and not (req.location or "").strip():
-        raise HTTPException(status_code=400, detail="発送場所未选择")
-
-    # 投函型：材料码从照片里解出来。解不出就地拦下——拿一个空码去发行只会得到含糊的错。
-    material_code = ""
     if via_app:
-        from .qr_photo import decode_qr
+        raise HTTPException(status_code=400, detail=f"「{req.size}」要扫码发货，请走拍照流程")
+    location = (req.location or "").strip()
+    if not location:
+        raise HTTPException(status_code=400, detail="発送場所未选择")
+    try:
+        item_name = validate_contents_name(req.item_name)
+        carrier = normalize_carrier(req.carrier)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-        if not (req.material_image or "").strip():
-            raise HTTPException(status_code=400, detail="请先拍摄专用箱/シール/封筒 上的二维码")
-        material_code = decode_qr(req.material_image) or ""
-        if not material_code:
-            raise HTTPException(
-                status_code=400, detail="没能从照片里读出二维码，请重拍一张更清晰的"
-            )
-
-    return await _run(
-        todo_id,
-        lambda: ship_yahoo_todo(
-            int(todo_id),
-            item_name=req.item_name,
-            size=req.size,
-            location=req.location,
-            carrier=req.carrier,
-            material_code=material_code,
-            # 这条路的 material_code 就是照片解出的原文，由下游自己提取材料码
-            qr_text=material_code,
-            dry_run=bool(req.dry_run),
-        ),
-    )
+    try:
+        task, created = submit_task(
+            task_type=TODOS_SHIP_CODE,
+            payload={
+                "todo_id": int(todo_id),
+                "account_id": aid,
+                "item_id": str(getattr(todo, "item_id", "") or "").strip(),
+                # class_text / facility 与煤炉同义：商品尺寸 / 发货地
+                "class_text": req.size,
+                "facility": location,
+                "item_name": item_name,
+                "carrier": carrier,
+            },
+            client_token=req.client_token,
+            user_id=claims.get("user_id"),
+            username=claims.get("username"),
+        )
+    except TaskDuplicateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"success": True, "data": {"task": task, "created": created}}
 
 
 async def yahoo_ship_qr_endpoint(

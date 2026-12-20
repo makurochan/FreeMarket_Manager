@@ -29,7 +29,6 @@ from typing import Any, Dict, Optional, Tuple
 from ...db_manage.database import DatabaseManager
 from ...db_manage.models.todos.todo_item import TodoItemModel
 from ...web_drive.yahoo_trade import (
-    fetch_carrier_ship_options,
     fetch_ship_state,
     normalize_carrier,
     send_yahoo_trade_message,
@@ -254,46 +253,6 @@ async def fetch_yahoo_todo_detail(todo_id: int) -> Dict[str, Any]:
     _cache_detail(int(todo_id), data)
     # 码已发行的交易每次重抓都对一遍：补上旧单的本地码，也跟上雅虎侧改尺寸后的新码
     _persist_code_image(int(todo_id), item_id, data.get("code_image_url"))
-    return data
-
-
-async def fetch_yahoo_carrier_options(todo_id: int, carrier: str) -> Dict[str, Any]:
-    """「配送会社の変更」：读换成 ``carrier`` 之后的「サイズ / 発送場所」可选项，并记进详情缓存。
-
-    记在 ``ship_form.carrier_options[carrier]`` 下，与交易当前承运商的 ``size_options`` /
-    ``location_options`` 分开放——重开处理面板时还能直接切换，不必再开一次浏览器。
-    """
-    aid, item_id = _resolve_yahoo_todo(todo_id)
-    vendor = normalize_carrier(carrier)
-    if not vendor:
-        raise ValueError("未指定配送会社")
-    data = await fetch_carrier_ship_options(aid, item_id=item_id, carrier=vendor)
-    data["todo_id"] = int(todo_id)
-    cached = get_cached_yahoo_todo_detail(int(todo_id))
-    form = cached.get("ship_form") if cached.get("cached") else None
-    if isinstance(form, dict):
-        options = form.get("carrier_options")
-        if not isinstance(options, dict):
-            options = {}
-        options[vendor] = {
-            key: data[key]
-            for key in (
-                "size_options",
-                "location_options",
-                "size_option_details",
-                "location_option_details",
-            )
-        }
-        form["carrier_options"] = options
-        for key in ("cached", "detail_synced_at"):
-            cached.pop(key, None)
-        try:
-            DatabaseManager().execute_update(
-                "UPDATE [todo_items] SET [detail_json]=? WHERE [id]=?",
-                (json.dumps(cached, ensure_ascii=False), int(todo_id)),
-            )
-        except Exception as exc:  # noqa: BLE001 缓存失败不影响本次返回
-            log.warning("[yahoo_trade] 缓存配送会社选项失败 todo_id=%s：%s", todo_id, exc)
     return data
 
 

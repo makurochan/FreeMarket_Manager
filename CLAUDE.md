@@ -347,6 +347,8 @@ Key tables in `backend/src/db_manage/models/`:
   （容器里比对昵称 + 价格，多条时 DOM 未实测）。待办页的「降价请求」chip 不落 `todo_items`（会被煤炉待办同步的缺席软删删掉），
   而是读时从 `notifications` 按商品归并（`use_web/todos/units/todos_price_offers.py`）：24 小时内无新请求、或
   处理到 `pending_count=0` 即算完成。雅虎的价格相談不缓存逐条状态，App API 回读无 PENDING 时补 `pending_count=0`。
+  煤炉通知同步写库后，对 24 小时内有请求、本地 `synced_at` 早于最新那条通知的商品顺带抓详情
+  （`desired_price/desired_price_precache.py`，同一串行队列，每轮上限 10），处理弹窗打开时直接读缓存。
 - **order_outbound_lines**: Line items for outbound shipments
 - **delivery_destinations / delivery_offices / geo_boundaries**: 系统概览「购入热点地图」。
   `delivery_tracking/destinations.py` 对 `orders.status='done'` 且有运单号的订单逐件查邮局 / 黑猫公开履历，**执行走任务队列**
@@ -1060,18 +1062,21 @@ soft-delete, inventory counters and order upsert semantics stay identical across
     shown (`units/carrier.py`). Switching replaces both the size *and* the location lists, so it must
     happen inside the size sheet **before** picking a size (`_select_row(..., carrier=)`), and the
     location after. The current carrier is read **only from the open sheet's title** — closed sheets
-    stay in the DOM on desktop, so body-wide text can hold both names. The other carrier's options are
-    **not** part of the regular detail fetch (that would flip the carrier on every precache); the
-    wizard's 「配送会社の変更」 reads them on demand (`/yahoo/carrier-options`, cached under
-    `ship_form.carrier_options[vendor]`), and `/yahoo/ship` gets `carrier` **only when it differs**
+    stay in the DOM on desktop, so body-wide text can hold both names. The detail panel's 「修改」 opens the ship wizard
+    on the other carrier **without a browser**, like Mercari's: its sizes / locations are the fixed list
+    `YAHOO_CARRIER_CHOICES` in `views/Todos/script.js` (a name the page doesn't have aborts before
+    submitting; `_resolve_option` tolerates a missing 「（EAZY）」), and `/yahoo/ship` gets `carrier` **only when it differs**
     from the trade's — the unchanged path never touches the link. Size names don't overlap between
     carriers, so the existing "row shows the picked size" check doubles as the carrier check.
     **The change is never saved on its own** — closing the size sheet or leaving the page reverts it, so
-    carrier → size → OK → 発送場所 → 配送コードを表示する must run in one page visit (`ship_yahoo_item`);
-    even the read-only options fetch has to pick a size and press OK before opening 発送場所
-    (`detail._commit_carrier_change`), or that sheet can't be opened / shows the old carrier's list.
-    ⚠ The layer opened by 「配送会社の変更」 is **unverified live**: picking tries radio name/value =
-    vendor enum, then label text, then the deepest text match; every failure raises with the sheet text.
+    carrier → size → OK → 発送場所 → 配送コードを表示する must run in one page visit (`ship_yahoo_item`).
+    "Switched" means the title names the target **and** its sizes are listed: live, a layer showed the
+    ヤマト title with no size radios at all.
+    「配送会社の変更」 opens a **confirm dialog**, not a carrier list (seen live, z730277814):
+    「おてがる配送（ヤマト運輸）に変更しますか？ … 変更する / キャンセル」, warning that the form is reset — so the
+    item name is refilled after it. What the page does after 変更する is **unverified live**.
+    **`/yahoo/ship` only enqueues** `todos.ship_code` (shared with Mercari; the handler dispatches on the
+    todo's platform); a code that can't be read back fails the task instead of reporting success.
   - **ヤマト's names come from the APK** (`core_entity/ShipMethod` / `ShipPlace`): sizes ネコポス /
     宅急便コンパクト（EAZY） / 宅急便（EAZY）; 発送場所 ヤマト営業所 / セブン-イレブン /
     ファミリーマート・ファミロッカー・宅配ロッカー（PUDOなど） / スマリボックス / 自宅など（ヤマト運輸の集荷）.

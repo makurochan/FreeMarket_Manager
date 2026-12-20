@@ -20,6 +20,7 @@ from .units.todos_models import (
     ShippingQrPhotoRequest,
     ShippingQrRetryRequest,
     YahooShipQrRequest,
+    YahooShipRequest,
 )
 from .units.todos_query import (
     count_todos_by_chip,
@@ -53,7 +54,6 @@ from .units.todos_sync import (
     submit_transaction_review_endpoint,
     sync_todos,
     todos_sync_progress,
-    yahoo_carrier_options_endpoint,
     yahoo_finish_reply_endpoint,
     yahoo_notify_shipped_endpoint,
     yahoo_ship_endpoint,
@@ -145,6 +145,15 @@ async def _retry_ship_qr_endpoint(
     return await retry_shipping_qr(todo_id, req, claims)
 
 
+async def _yahoo_ship_endpoint(
+    todo_id: int,
+    req: YahooShipRequest,
+    claims: dict = Depends(require_auth),
+):
+    """雅虎网页发货：校验后进任务队列，后台发行配送コード。"""
+    return await yahoo_ship_endpoint(todo_id, req, claims)
+
+
 async def _yahoo_ship_qr_endpoint(
     todo_id: int,
     req: YahooShipQrRequest,
@@ -191,9 +200,7 @@ router.add_api_route("/close-detail-browser/{account_id}", close_detail_browser,
 # 雅虎待办的处理：交易页是一张三项发货表单 + 留言框，与煤炉的多步流程无法共用端点
 router.add_api_route("/{todo_id}/yahoo/trade-detail", yahoo_trade_detail_endpoint, methods=["POST"])
 router.add_api_route("/{todo_id}/yahoo/trade-detail-cache", yahoo_trade_detail_cache_endpoint, methods=["GET"])
-router.add_api_route("/{todo_id}/yahoo/ship", yahoo_ship_endpoint, methods=["POST"], dependencies=_f("todos:ship"))
-# 「配送会社の変更」：读换成另一家配送会社后的 サイズ / 発送場所 可选项（不提交）
-router.add_api_route("/{todo_id}/yahoo/carrier-options", yahoo_carrier_options_endpoint, methods=["POST"], dependencies=_f("todos:ship"))
+router.add_api_route("/{todo_id}/yahoo/ship", _yahoo_ship_endpoint, methods=["POST"], dependencies=_f("todos:ship"))
 # ゆうパケットポスト / mini：拍一张二维码照片 → 校验 → 入队（发行配送コード + 発送通知 + 软删待办）
 router.add_api_route("/{todo_id}/yahoo/ship-qr", _yahoo_ship_qr_endpoint, methods=["POST"], dependencies=_f("todos:ship"))
 # 発送通知失败时的手动补发口（正常路径下发货任务已经通知过了）

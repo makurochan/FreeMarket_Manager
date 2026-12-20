@@ -852,7 +852,24 @@
                       </span>
                     </el-tooltip>
                     <!-- 点它进多级向导：包材 → 品名/尺寸 → 発送場所（或上传二维码）。
-                         这里没有「修改」：雅虎的「配送会社の変更」在尺寸弹层里，向导的尺寸页照搬了那个入口。 -->
+                         「修改」进的是同一个向导，只是配送会社换成另一家：雅虎不单独保存这个变更，
+                         必须和发货一次做完，所以它不是只改一个字段的按钮。 -->
+                    <el-tooltip
+                      v-if="yahooCanChangeCarrier"
+                      :disabled="hasInventoryMatch"
+                      :content="t('todos.updateOrderFirst')"
+                      placement="top"
+                    >
+                      <span>
+                        <el-button
+                          size="default"
+                          :disabled="!hasInventoryMatch || yahooShipLoading"
+                          @click="onChangeYahooCarrier"
+                        >
+                          {{ t('todos.changeShippingMethod') }}
+                        </el-button>
+                      </span>
+                    </el-tooltip>
                     <el-tooltip
                       :disabled="hasInventoryMatch"
                       :content="t('todos.updateOrderFirst')"
@@ -1550,66 +1567,43 @@
            插图 + 规格行 + 注意事项，文案与排序都对齐煤炉的 SHIPPING_OPTIONS。
            品名不在这里填：用 applyYahooDetail 预填的值（交易页品名 → App 读到的商品标题 → 待办商品名）。 -->
       <template v-else-if="shippingStep === 'ysize'">
-        <!-- 与雅虎交易页「荷物のサイズを選択」同一形态：标题行是当前配送会社，右侧「配送会社の変更」。
-             换承运商后下面的尺寸（以及下一步的发货场所）整套换成那一家的 -->
-        <div class="yahoo-carrier-bar">
-          <div class="detail-method-head">
-            <img
-              v-if="yahooShipCarrierImg"
-              class="detail-method-img"
-              :src="facilityImageUrl(yahooShipCarrierImg)"
-              :alt="yahooShipCarrierName"
-              @error="onShippingImgError"
-            />
-            <span class="detail-method-name">{{ yahooShipCarrierName || dash }}</span>
-          </div>
-          <el-button
-            v-if="yahooCanChangeCarrier"
-            link
-            type="primary"
-            :loading="yahooCarrierLoading"
-            @click="onChangeYahooCarrier"
-          >{{ t('todos.yahoo.changeCarrier') }}</el-button>
-        </div>
-        <div v-loading="yahooCarrierLoading">
-          <el-radio-group v-if="yahooSizeCards.length" v-model="yahooForm.size" class="ship-radio-group">
-            <div
-              v-for="opt in yahooSizeCards"
-              :key="opt.name"
-              :class="['ship-card', yahooForm.size === opt.name ? 'ship-card-active' : '']"
-              @click="onPickYahooSize(opt.name)"
-            >
-              <el-radio :value="opt.name" class="ship-card-radio">
-                <span class="ship-card-radio-label">{{ opt.name }}</span>
-              </el-radio>
-              <div class="ship-card-content">
-                <img
-                  v-if="opt.img"
-                  class="ship-card-img"
-                  :src="shippingImageUrl(opt.img)"
-                  :alt="opt.name"
-                  @error="onShippingImgError"
-                />
-                <div class="ship-card-body">
-                  <div
-                    v-for="(row, ri) in (opt.rows || [])"
-                    :key="`row-${ri}`"
-                    class="ship-card-row"
-                  >
-                    <span class="ship-card-label">{{ row[0] }}</span>
-                    <span class="ship-card-value">{{ row[1] }}</span>
-                  </div>
-                  <div
-                    v-for="(c, ci) in (opt.caveats || [])"
-                    :key="`cv-${ci}`"
-                    class="ship-card-caveat"
-                  >{{ c }}</div>
+        <el-radio-group v-if="yahooSizeCards.length" v-model="yahooForm.size" class="ship-radio-group">
+          <div
+            v-for="opt in yahooSizeCards"
+            :key="opt.name"
+            :class="['ship-card', yahooForm.size === opt.name ? 'ship-card-active' : '']"
+            @click="onPickYahooSize(opt.name)"
+          >
+            <el-radio :value="opt.name" class="ship-card-radio">
+              <span class="ship-card-radio-label">{{ opt.name }}</span>
+            </el-radio>
+            <div class="ship-card-content">
+              <img
+                v-if="opt.img"
+                class="ship-card-img"
+                :src="shippingImageUrl(opt.img)"
+                :alt="opt.name"
+                @error="onShippingImgError"
+              />
+              <div class="ship-card-body">
+                <div
+                  v-for="(row, ri) in (opt.rows || [])"
+                  :key="`row-${ri}`"
+                  class="ship-card-row"
+                >
+                  <span class="ship-card-label">{{ row[0] }}</span>
+                  <span class="ship-card-value">{{ row[1] }}</span>
                 </div>
+                <div
+                  v-for="(c, ci) in (opt.caveats || [])"
+                  :key="`cv-${ci}`"
+                  class="ship-card-caveat"
+                >{{ c }}</div>
               </div>
             </div>
-          </el-radio-group>
-          <div v-else class="detail-empty">{{ t('todos.yahoo.needFetch') }}</div>
-        </div>
+          </div>
+        </el-radio-group>
+        <div v-else class="detail-empty">{{ t('todos.yahoo.needFetch') }}</div>
       </template>
 
       <!-- ── 雅虎第 3 步（网页模拟的那几种）：発送場所。与煤炉发货地页同一套卡片（图标 + 名称）。

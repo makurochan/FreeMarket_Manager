@@ -13,20 +13,29 @@
 
 **变更不单独保存**：换完必须在同一次页面操作里接着选尺寸、按 OK、选発送場所并点
 「配送コードを表示する」，中途关弹层 / 离开页面就退回原来的承运商。所以没有「只改配送会社」的
-接口：发货（``ship_yahoo_item``）一趟做完；只读选项时也要选一个尺寸按 OK，発送場所才会换过去
-（``detail._commit_carrier_change``）。
+接口，也不单独去读另一家的选项（前端按固定清单列）：发货（``ship_yahoo_item``）一趟做完。
 
-⚠ 「配送会社の変更」点开之后的那一层（承运商列表）的 DOM 尚未在真页面上核对。点选按
-radio（``name``/``value`` 是承运商枚举，或 label 含承运商名）→ 退回点文案含承运商名的最深元素，
-确认按钮按几个常见文案找。每一步都按弹层标题回读核对，任何一步对不上就带着弹层原文抛错，
-绝不带着不确定的承运商往下选尺寸——选错承运商发出的配送コード撤不回来。
+点「配送会社の変更」弹出的是**确认框**（实测 z730277814，没有承运商列表）：「おてがる配送（ヤマト運輸）に
+変更しますか？ … 変更する / キャンセル」，并注明「発送場所やオプション等の設定がリセットされます。取引画面で
+再度設定してください」。它的正文里也有「おてがる配送（ヤマト運輸）」，所以只看标题会把它误认成已换完的尺寸弹层——
+必须同时读到目标承运商的尺寸才算换完。确认框点完之后页面怎么走（尺寸弹层还开着 / 收起 / 整页刷新）尚未实测，
+三种都兜住了。任何一步对不上就带着弹层原文抛错，选错承运商发出的配送コード撤不回来。
 """
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, List
 
-from ._page import _PRELUDE, ROW_SIZE, open_row_sheet, sheet_is_open
+from ._page import (
+    _PRELUDE,
+    ROW_SIZE,
+    close_sheet,
+    open_row_sheet,
+    sheet_is_open,
+    sheet_options,
+    wait_ready,
+)
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +48,14 @@ CARRIER_JA: Dict[str, str] = {
     "YAMATO": "ヤマト運輸",
 }
 
-#: 承运商列表那一层的确认按钮可能的文案（未实测，按雅虎其它弹层的惯例列）
-_CONFIRM_TEXTS = ["OK", "決定", "変更する"]
+#: 各承运商尺寸名的特征词，用来认「这一层列的是不是该承运商的尺寸」
+_SIZE_MARKS: Dict[str, tuple] = {
+    "JAPAN_POST": ("ゆうパケット", "ゆうパック"),
+    "YAMATO": ("ネコポス", "宅急便"),
+}
+
+#: 确认框里的确认按钮
+CARRIER_CONFIRM_TEXT = "変更する"
 
 _CARRIER_PRELUDE = _PRELUDE + r"""
 const sheetCarriers = (s) => [...new Set(
@@ -77,56 +92,6 @@ _SHEET_CLICK_TEXT_JS = (
 }"""
 )
 
-#: 在承运商列表里点目标承运商。返回点中的方式（'radio' / 'text'），没找到返回空串。
-_SHEET_PICK_CARRIER_JS = (
-    "(arg) => {"
-    + _PRELUDE
-    + """
-    const s = openSheet();
-    if (!s) return '';
-    const labelText = (r) => ((r.closest('label') || r.parentElement || {}).innerText || '');
-    const radios = [...s.querySelectorAll('input[type=radio]')];
-    const r = radios.find((x) => x.name === arg.vendor || x.value === arg.vendor)
-      || radios.find((x) => labelText(x).includes(arg.ja));
-    if (r) { r.click(); return 'radio'; }
-    const hits = [...s.querySelectorAll('*')].filter(
-      (el) => vis(el) && el.children.length === 0 && (el.innerText || '').includes(arg.ja));
-    if (!hits.length) return '';
-    const el = hits[hits.length - 1];
-    (el.closest('button, a, label, li') || el).click();
-    return 'text';
-}"""
-)
-
-#: 承运商列表里当前选中的 radio（回读核对用）：``[{name, value, label}]``
-_SHEET_CHECKED_RADIOS_JS = (
-    "() => {"
-    + _PRELUDE
-    + """
-    const s = openSheet();
-    if (!s) return [];
-    return [...s.querySelectorAll('input[type=radio]')].filter((r) => r.checked).map((r) => ({
-      name: r.name || '', value: r.value || '',
-      label: ((r.closest('label') || r.parentElement || {}).innerText || '').trim().slice(0, 60),
-    }));
-}"""
-)
-
-#: 点当前弹层里可点的确认按钮（文案命中 ``texts`` 之一）
-_SHEET_CONFIRM_JS = (
-    "(texts) => {"
-    + _PRELUDE
-    + """
-    const s = openSheet();
-    if (!s) return false;
-    const b = [...s.querySelectorAll('button')]
-      .filter((x) => vis(x) && !x.disabled && texts.includes((x.innerText || '').trim())).pop();
-    if (!b) return false;
-    b.click();
-    return true;
-}"""
-)
-
 
 def normalize_carrier(value: str) -> str:
     """把前端传来的承运商统一成枚举名；空串原样返回（= 不换），认不出就抛错。"""
@@ -158,9 +123,16 @@ async def sheet_state(page: Any) -> Dict[str, Any]:
 
 
 def _sheet_carrier(st: Dict[str, Any]) -> str:
-    """尺寸弹层标题里**唯一**的那家承运商；标题读不出或出现两家（承运商列表）时返回空串。"""
+    """尺寸弹层标题里**唯一**的那家承运商；标题读不出或出现两家时返回空串。"""
     names: List[str] = st.get("carriers") or []
     return carrier_of(names[0]) if len(names) == 1 else ""
+
+
+async def _has_sizes(page: Any, vendor: str) -> bool:
+    """当前这一层里列着 ``vendor`` 的尺寸（按 radio 选项名认）。"""
+    return any(
+        mark in name for name in await sheet_options(page) for mark in _SIZE_MARKS.get(vendor, ())
+    )
 
 
 def _dump(st: Dict[str, Any]) -> str:
@@ -183,69 +155,49 @@ async def ensure_sheet_carrier(page: Any, carrier: str, *, element_timeout_ms: i
         return False
     if not current:
         raise RuntimeError(f"「{ROW_SIZE}」弹层里读不出当前配送会社，已中止；弹层内容：{_dump(st)}")
-    size_text = st.get("text") or ""
     if not st.get("has_change") or not await page.evaluate(_SHEET_CLICK_TEXT_JS, CARRIER_CHANGE_TEXT):
         raise RuntimeError(
             f"「{ROW_SIZE}」弹层里没有「{CARRIER_CHANGE_TEXT}」（可能已发行过配送コード），"
             f"不能改成{ja}；弹层内容：{_dump(st)}"
         )
 
-    picked = ""
     confirmed = False
-    closed_polls = 0
+    closed_polls = stale_polls = reopened = 0
     waited = 0
     while waited < element_timeout_ms:
         await page.wait_for_timeout(600)
         waited += 600
         if not await sheet_is_open(page):
-            # 点完承运商弹层整个收起了：重新打开尺寸弹层看标题。点之前的空档（旧层关、新层未开）
-            # 不算，连着两轮都没有弹层才动手，免得和雅虎自己重开尺寸弹层撞在一起
+            # 确认后弹层收起（或整页刷新）：等页面稳定再重新打开尺寸弹层。连着两轮都没有弹层才动手，
+            # 免得和雅虎自己重开尺寸弹层撞在一起
             closed_polls += 1
-            if not picked or closed_polls < 2:
-                continue
-            await open_row_sheet(page, ROW_SIZE, element_timeout_ms=element_timeout_ms)
-            st = await sheet_state(page)
-            if _sheet_carrier(st) == vendor:
-                break
-            raise RuntimeError(
-                f"选完{ja}后重新打开「{ROW_SIZE}」，标题仍不是{ja}，已中止未提交；弹层内容：{_dump(st)}"
-            )
+            if confirmed and closed_polls >= 2 and reopened < 2:
+                reopened += 1
+                closed_polls = 0
+                await wait_ready(page, 8000)
+                if not await sheet_is_open(page):
+                    await open_row_sheet(page, ROW_SIZE, element_timeout_ms=element_timeout_ms)
+            continue
         closed_polls = 0
         st = await sheet_state(page)
-        if _sheet_carrier(st) == vendor:
-            # 已回到尺寸弹层且标题换成了目标承运商（只有两家时也可能点一下就直接切过去）
+        if _sheet_carrier(st) == vendor and await _has_sizes(page, vendor):
             break
-        # 承运商列表：两家名字都在这一层里，且已不是点「変更」之前那张尺寸弹层
-        text = st.get("text") or ""
-        is_picker = all(name in text for name in CARRIER_JA.values()) and (
-            _sheet_carrier(st) != current or text != size_text
-        )
-        if not is_picker:
-            continue
-        if not picked:
-            picked = await page.evaluate(_SHEET_PICK_CARRIER_JS, {"vendor": vendor, "ja": ja}) or ""
-            if not picked:
-                raise RuntimeError(f"配送会社列表里没有{ja}，已中止；弹层内容：{_dump(st)}")
-            await page.wait_for_timeout(600)
-            waited += 600
-            if picked == "radio":
-                checked = await page.evaluate(_SHEET_CHECKED_RADIOS_JS) or []
-                if not any(
-                    vendor in (c.get("name"), c.get("value")) or ja in (c.get("label") or "")
-                    for c in checked
-                ):
-                    raise RuntimeError(
-                        f"配送会社列表里点了{ja}，但选中的是 {checked or '（无）'}，已中止；"
-                        f"弹层内容：{_dump(st)}"
-                    )
-            continue
         if not confirmed:
-            # 点完承运商还停在列表上：按确认按钮（没有确认按钮的列表点一下就该直接生效）
-            confirmed = bool(await page.evaluate(_SHEET_CONFIRM_JS, _CONFIRM_TEXTS))
+            text = re.sub(r"\s+", "", st.get("text") or "")
+            if f"おてがる配送（{ja}）に変更しますか" in text:
+                confirmed = bool(await page.evaluate(_SHEET_CLICK_TEXT_JS, CARRIER_CONFIRM_TEXT))
+            continue
+        # 已确认、尺寸弹层却还是原来那家的内容：关掉重开一次
+        if await _has_sizes(page, current):
+            stale_polls += 1
+            if stale_polls >= 4:
+                stale_polls = 0
+                await close_sheet(page)
     else:
         st = await sheet_state(page)
         raise RuntimeError(
-            f"「{CARRIER_CHANGE_TEXT}」未能在 {element_timeout_ms}ms 内切到{ja}，已中止未提交；"
+            f"「{CARRIER_CHANGE_TEXT}」未能在 {element_timeout_ms}ms 内切到{ja}"
+            f"（{'已' if confirmed else '未'}点「{CARRIER_CONFIRM_TEXT}」），已中止，未发行配送コード；"
             f"弹层内容：{_dump(st)}"
         )
     log.info("[yahoo_trade] 配送会社已切换：%s → %s", CARRIER_JA.get(current, current), ja)

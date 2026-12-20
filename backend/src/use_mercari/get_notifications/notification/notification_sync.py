@@ -6,6 +6,7 @@
 - 按 ``(account_id, uuid)`` UPSERT 到 ``notifications``
 - ``is_read`` 不在同步阶段触碰（保留本地状态）
 - ``sync_notifications_from_mercari``：解析账号 → 打开有头浏览器 → 抓取 → 写库
+  → 新到的降价请求顺带抓详情（``desired_price/desired_price_precache.py``）
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from ....db_manage.models.shop_accounts.shop_account import ShopAccountModel
 from ....ssl_mitm_proxy.capture_config import clear_notification_response_file
 from ....web_drive.core.mitm_session import mitm_automation_browser
 from ...sync.sync_progress import make_sync_reporter
+from ..desired_price.desired_price_precache import precache_desired_prices
 from .notification_capture import (
     NOTIFICATIONS_PAGE_URL,
     capture_notifications_via_mitm_session,
@@ -290,6 +292,12 @@ async def sync_notifications_from_mercari(
     report("apply_sync", f"已获取 {len(items)} 条通知，正在写入本地数据库…")
     stats = apply_notifications_sync(int(aid), items)
     stats["account_id"] = int(aid)
+    # 新到的降价请求顺带抓详情，处理弹窗打开时直接读缓存；失败不影响通知同步本身
+    try:
+        stats["desired_price"] = await precache_desired_prices(int(aid), report=report)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[notification] 降价请求详情预抓中止 account_id=%s: %s", aid, exc)
+        stats["desired_price"] = {"error": str(exc)}
     log.info(
         "[notification] 同步完成 account_id=%s total=%d inserted=%d updated=%d",
         aid,

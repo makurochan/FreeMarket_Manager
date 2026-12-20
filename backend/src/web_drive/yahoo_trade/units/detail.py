@@ -27,10 +27,7 @@ from ._page import (
     ROW_SIZE,
     assert_trade_page,
     close_sheet,
-    confirm_sheet,
     open_row_sheet,
-    sheet_checked,
-    sheet_click,
     sheet_items,
     sheet_option_details,
     sheet_options,
@@ -38,7 +35,7 @@ from ._page import (
     wait_ready,
     yahoo_trade_url,
 )
-from .carrier import carrier_of, ensure_sheet_carrier, sheet_state
+from .carrier import carrier_of, sheet_state
 
 log = logging.getLogger(__name__)
 
@@ -195,33 +192,12 @@ def _clean_options(items: List[str], *, drop: List[str]) -> List[str]:
     return out
 
 
-async def _commit_carrier_change(page: Any, opts: Dict[str, Any]) -> None:
-    """换完配送会社后在尺寸弹层里选一个尺寸并按 OK，让变更落到表单上（不提交）。
-
-    雅虎的配送会社变更不单独保存：不选尺寸就关掉弹层，变更会退回去（或弹层根本关不掉），
-    接着打开的「発送場所」就不是目标承运商的。选到哪个尺寸不影响结果——这里只读选项，
-    下次打开交易页会重新加载；取最后一个可选的（ヤマト是宅急便，没有ネコポス那种搭配限制）。
-    """
-    details = opts["size_details"]
-    names = [n for n in opts["size"] if not (details.get(n) or {}).get("disabled")]
-    if not names:
-        raise RuntimeError("换了配送会社后「サイズ」弹层里没有可选的尺寸")
-    size = names[-1]
-    if not await sheet_click(page, size):
-        raise RuntimeError(f"换了配送会社后点不到尺寸「{size}」")
-    await page.wait_for_timeout(800)
-    if await sheet_checked(page) != [size] or not await confirm_sheet(page):
-        raise RuntimeError(f"换了配送会社后选不上尺寸「{size}」，读不到对应的発送場所")
-
-
 async def _read_options(
-    page: Any, *, element_timeout_ms: int, carrier: str = "", location_only: bool = False
+    page: Any, *, element_timeout_ms: int, location_only: bool = False
 ) -> Dict[str, Any]:
     """把两个选择弹层各开一次，读回页面当前真实提供的选项，读完就关。
 
     顺带从「サイズ」弹层读出当前配送会社（``carrier_vendor``）与能不能「配送会社の変更」。
-    ``carrier`` 非空时先在「サイズ」弹层里换成该配送会社再读两边的选项（只改页面上的选择，
-    不提交）；换不过去直接抛错——读回来的若是原承运商的选项，前端会把它们当成另一家的显示。
     ``location_only``：只读「発送場所」（配送コード已发行后只有这一行还能换，见 ``change_ship_location``）。
     """
     opts: Dict[str, Any] = {
@@ -240,19 +216,13 @@ async def _read_options(
                 names = st.get("carriers") or []
                 opts["carrier_vendor"] = carrier_of(names[0]) if len(names) == 1 else ""
                 opts["can_change_carrier"] = bool(st.get("has_change"))
-                if carrier:
-                    await ensure_sheet_carrier(page, carrier, element_timeout_ms=element_timeout_ms)
             # 优先按 radio 读（干净且与点选用的文案完全一致）；
             # 弹层若改成非 radio 实现，再退回扫文本并过滤标题/说明/价格行
             found = await sheet_options(page)
             opts[key] = found or _clean_options(await sheet_items(page), drop=drop)
             # 选项上的限制 / 附加费（ヤマト集荷「※ネコポス利用不可」「税込50円」），前端据此禁选、标价
             opts[f"{key}_details"] = await sheet_option_details(page)
-            if carrier and key == "size":
-                await _commit_carrier_change(page, opts)
         except Exception as exc:  # noqa: BLE001 读不到选项不影响其余详情
-            if carrier:
-                raise
             log.warning("[yahoo_trade] 读取「%s」选项失败：%s", row, exc)
         finally:
             await close_sheet(page)

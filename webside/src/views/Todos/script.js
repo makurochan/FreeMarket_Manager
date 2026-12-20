@@ -416,10 +416,27 @@ export default defineComponent({
       },
     }
 
+    /** 点「修改」换到另一家配送会社时的可选项。名字取自雅虎 App 的 ShipMethod / ShipPlace 枚举，
+     *  日本郵便那组与交易页实际下发的一致。ヤマト的集荷不列：还要填集荷地址和时间，本系统不支持。 */
+    const YAHOO_CARRIER_CHOICES = {
+      JAPAN_POST: {
+        size_options: ['ゆうパケット', 'ゆうパケットプラス', 'ゆうパック'],
+        location_options: ['郵便局の窓口', 'ローソン', 'ファミロッカー'],
+      },
+      YAMATO: {
+        size_options: ['ネコポス', '宅急便コンパクト（EAZY）', '宅急便（EAZY）'],
+        location_options: [
+          'ヤマト営業所',
+          'セブン-イレブン',
+          'ファミリーマート・ファミロッカー・宅配ロッカー（PUDOなど）',
+          'スマリボックス',
+        ],
+      },
+    }
+
     // carrier：向导里选的配送会社（JAPAN_POST / YAMATO），空 = 沿用交易当前的
     const yahooForm = reactive({ item_name: '', size: '', location: '', carrier: '' })
     const yahooShipLoading = ref(false)
-    const yahooCarrierLoading = ref(false)
     const yahooNotifyLoading = ref(false)
 
     // ── 投函型：与煤炉一样用本机摄像头拍一张二维码照片，拍完直接提交 ──
@@ -431,17 +448,17 @@ export default defineComponent({
     const yahooTradeCarrier = computed(
       () => detail.yahoo_ship_form?.carrier_vendor || detail.yahoo_app?.vendor || '',
     )
-    // 向导里实际要发的配送会社。尺寸页的「配送会社の変更」换的就是它
+    // 向导里实际要发的配送会社。详情表单的「修改」换的就是它
     const yahooShipCarrier = computed(() => yahooForm.carrier || yahooTradeCarrier.value)
     const yahooCarrierChanged = computed(
       () => !!yahooTradeCarrier.value && yahooShipCarrier.value !== yahooTradeCarrier.value,
     )
     // 所选配送会社的 サイズ / 発送場所 候选：当前那家在 size_options / location_options，
-    // 换过去的那家是点「配送会社の変更」时现读的，放在 carrier_options[vendor]
+    // 换过去的那家交易页上看不到（要真的换了才有），按固定清单列；名字对不上时后端会在提交前中止
     const yahooCarrierOptions = computed(() => {
       const form = detail.yahoo_ship_form || {}
       return yahooCarrierChanged.value
-        ? form.carrier_options?.[yahooShipCarrier.value] || {}
+        ? YAHOO_CARRIER_CHOICES[yahooShipCarrier.value] || {}
         : form
     })
     // 网页端的尺寸 + 只能走 App API 的投函型（ゆうパケットポスト / mini，配了令牌才出现）。
@@ -561,7 +578,6 @@ export default defineComponent({
       yahooForm.location = ''
       yahooForm.carrier = ''
       yahooShipLoading.value = false
-      yahooCarrierLoading.value = false
       yahooNotifyLoading.value = false
       resetQrScanState() // 换一条待办必须清掉，否则上一单拍的照片会跟过来
     }
@@ -1315,59 +1331,33 @@ export default defineComponent({
       if (yahooCarrierKind.value === 'jp') return t('todos.yahoo.carrierJapanPost')
       return detail.yahoo_ship_form?.carrier || ''
     })
-    // 发货向导尺寸页顶上那一栏：显示**向导里选的**配送会社（可能已「配送会社の変更」过）
-    const YAHOO_CARRIER_VIEW = {
-      JAPAN_POST: { img: 'post-box', name: 'todos.yahoo.carrierJapanPost' },
-      YAMATO: { img: 'yamato', name: 'todos.yahoo.carrierYamato' },
-    }
-    const yahooShipCarrierImg = computed(() => YAHOO_CARRIER_VIEW[yahooShipCarrier.value]?.img || yahooCarrierImg.value)
+    // 发货确认框里写的配送会社：**这次要发的**那家（点「修改」进来的是另一家）
     const yahooShipCarrierName = computed(() => {
-      const view = YAHOO_CARRIER_VIEW[yahooShipCarrier.value]
-      return view ? t(view.name) : yahooCarrierName.value
+      if (yahooShipCarrier.value === 'YAMATO') return t('todos.yahoo.carrierYamato')
+      if (yahooShipCarrier.value === 'JAPAN_POST') return t('todos.yahoo.carrierJapanPost')
+      return yahooCarrierName.value
     })
-    // 交易页尺寸弹层里有「配送会社の変更」才给换（发过码就没有了）；读不出当前是哪家时没法「换成另一家」。
-    // 虚拟发货只能发投函型，配送会社只能是日本郵便
+    // 交易页尺寸弹层里有「配送会社の変更」才给换（发过码就没有了）；读不出当前是哪家时没法「换成另一家」
     const yahooCanChangeCarrier = computed(
       () =>
-        !shipFlowVirtual.value &&
         !!yahooTradeCarrier.value &&
         detail.yahoo_ship_form?.can_change_carrier !== false,
     )
 
-    /** 尺寸页的「配送会社の変更」：在日本郵便 / ヤマト運輸 之间切换。
-     *  另一家的 サイズ / 発送場所 只有在交易页上真的换过承运商才看得到，第一次换时开浏览器现读
-     *  （后端顺手记进详情缓存），之后直接切。换了承运商，已选的尺寸 / 发货场所都不再适用。 */
+    /** 详情表单的「修改」：换成另一家并直接进发货向导——雅虎不单独保存配送会社的变更，
+     *  变更和发货必须一次做完。想用原来那家就点「发货」。
+     *  与煤炉的「修改」一样不开浏览器：另一家的尺寸 / 发货场所按 YAHOO_CARRIER_CHOICES 列，提交时才真正去换。 */
     async function onChangeYahooCarrier() {
       const row = currentRow.value
-      if (!row?.id || yahooCarrierLoading.value || !yahooCanChangeCarrier.value) return
-      const next = yahooShipCarrier.value === 'YAMATO' ? 'JAPAN_POST' : 'YAMATO'
-      const form = detail.yahoo_ship_form
-      if (next !== yahooTradeCarrier.value && !form?.carrier_options?.[next]) {
-        yahooCarrierLoading.value = true
-        try {
-          const d = await todosApi.yahooCarrierOptions(row.id, { carrier: next })
-          // 读取期间弹窗被关掉 / 换了待办：结果丢弃
-          if (currentRow.value?.id !== row.id || !detail.yahoo_ship_form) return
-          detail.yahoo_ship_form.carrier_options = {
-            ...(detail.yahoo_ship_form.carrier_options || {}),
-            [next]: {
-              size_options: d?.size_options || [],
-              location_options: d?.location_options || [],
-              size_option_details: d?.size_option_details || {},
-              location_option_details: d?.location_option_details || {},
-            },
-          }
-        } catch (e) {
-          if (!e?.response) ElMessage.error(e?.message || t('todos.yahoo.carrierFetchFailed'))
-          return
-        } finally {
-          yahooCarrierLoading.value = false
-        }
+      if (!row?.id || yahooShipLoading.value || !yahooCanChangeCarrier.value) return
+      // 与「发货」同一道闸：未关联本地库存不许发货
+      if (!hasInventoryMatch.value) {
+        ElMessage.warning(t('todos.updateOrderFirst'))
+        return
       }
+      const next = yahooTradeCarrier.value === 'YAMATO' ? 'JAPAN_POST' : 'YAMATO'
       resetQrScanState()
-      yahooForm.carrier = next
-      yahooForm.size = ''
-      yahooForm.location = ''
+      openShipFlow({ target: 'yahoo', withPackaging: true, carrier: next })
     }
 
     // 图片缺失时隐藏 <img>，避免显示破图占位
@@ -2549,12 +2539,12 @@ export default defineComponent({
       openShipFlow({ target: 'yahoo', withPackaging: true })
     }
 
-    /** 雅虎网页发货（ゆうパケット / プラス / ゆうパック 等）：填完品名/尺寸/发货场所一次提交，
-     *  雅虎当场发行配送コード（不可撤回）。返回是否真正发货成功——包材弹窗据此决定关闭还是
-     *  留着让用户重试。投函型不走这里，见 submitYahooShipQr。 */
+    /** 雅虎网页发货（ゆうパケット / プラス / ゆうパック 等）：确认后整条交给任务队列，
+     *  与煤炉「需选发货地」的尺寸同一形态——（换配送会社 →）选尺寸 → 选发货场所 → 发行配送码都在后台
+     *  一次做完，进度 / 失败原因到 /#/tasks 看。投函型不走这里，见 submitYahooShipQr。 */
     async function doSubmitYahooShip() {
       const row = currentRow.value
-      if (!row?.id || !canSubmitYahooShip.value || yahooShipLoading.value) return false
+      if (!row?.id || !canSubmitYahooShip.value || yahooShipLoading.value) return
       try {
         await ElMessageBox.confirm(
           t('todos.yahoo.confirmShip', {
@@ -2566,30 +2556,22 @@ export default defineComponent({
           { type: 'warning' },
         )
       } catch {
-        return false
+        return
       }
       // 发行配送码后雅虎侧不可撤回：出发前先确认所选包材仍存在且库存足够
-      if (!(await validatePackagingBeforeShip())) return false
+      if (!(await validatePackagingBeforeShip())) return
       yahooShipLoading.value = true
       try {
-        const data = await todosApi.yahooShip(row.id, {
+        await todosApi.yahooShip(row.id, {
           item_name: yahooForm.item_name.trim(),
           size: yahooForm.size,
           location: yahooForm.location,
           // 只在换过配送会社时才让后端去点「配送会社の変更」，没换就完全按原来的路径走
           carrier: yahooCarrierChanged.value ? yahooShipCarrier.value : '',
+          client_token: newClientToken(),
         })
-        // submitted 只代表「点到了发行按钮」。后端会回读页面，读不到配送コード图片时给出
-        // code_uncertain —— 这时不能报成功：既不知道配送码是否真的发行，也就不该顺势
-        // 记包材 + 出库（下面那段是不可逆的记账）。让用户「重新抓取」确认后再走。
-        if (!data?.submitted || data?.code_uncertain) {
-          ElMessage.warning(t('todos.yahoo.shipUncertain'))
-          if (data?.state) applyYahooDetail(data.state)
-          return false
-        }
-        ElMessage.success(t('todos.yahoo.shipped'))
-        if (data.state) applyYahooDetail(data.state)
-        // 与煤炉一致：发货成功即把包材记到关联订单并出库（同一待办只记一次）
+        ElMessage.success(t('tasks.enqueued'))
+        // 包材消耗与出库照记（与煤炉入队同一口径）；Set 防止重复提交时重复记账
         if (!shipCommittedIds.has(row.id)) {
           shipCommittedIds.add(row.id)
           try {
@@ -2599,11 +2581,13 @@ export default defineComponent({
             ElMessage.warning(t('todos.packagingSyncFailed'))
           }
         }
+        shippingDialogVisible.value = false
+        // 必须放在记账之后：onDetailDialogClose 会清空 currentRow / invMatch
+        detailDialogVisible.value = false
         load({ inPlace: true })
-        return true
       } catch (e) {
         if (!e?.response) ElMessage.error(e?.message || t('todos.yahoo.shipFailed'))
-        return false
+        return
       } finally {
         yahooShipLoading.value = false
       }
@@ -2663,6 +2647,7 @@ export default defineComponent({
      *  入口并完成后续选择。 */
     function openShipFlow({
       target, withPackaging, scanOnly = false, virtual = false, change = false, methodCategory = '',
+      carrier: yahooCarrier = '',
     }) {
       shipFlowTarget.value = target
       shipFlowChange.value = change
@@ -2673,10 +2658,10 @@ export default defineComponent({
       shipFlowVirtual.value = virtual
       shippingPickedIdx.value = null
       shippingFacility.value = null
-      // 雅虎每次进向导都从交易当前的配送会社开始；虚拟发货只有投函型，只能是日本郵便。
-      // 上一次在向导里换过配送会社的话，那时选的尺寸 / 场所属于另一家，一并清掉
+      // 雅虎每次进向导都从交易当前的配送会社开始（「修改」进来的带着另一家）；虚拟发货只有投函型，只能是日本郵便。
+      // 与上一次不是同一家的话，那时选的尺寸 / 场所属于另一家，一并清掉
       if (target === 'yahoo') {
-        const carrier = virtual ? 'JAPAN_POST' : ''
+        const carrier = virtual ? 'JAPAN_POST' : yahooCarrier
         if (yahooForm.carrier !== carrier) {
           yahooForm.size = ''
           yahooForm.location = ''
@@ -2758,7 +2743,7 @@ export default defineComponent({
         await submitYahooShipQr()
         return
       }
-      if (await doSubmitYahooShip()) shippingDialogVisible.value = false
+      await doSubmitYahooShip()
     }
 
     /** 虚拟发货完成：平台侧已经发完（买家已收到发货通知），只差把实物投进邮筒。
@@ -3702,9 +3687,6 @@ export default defineComponent({
       onPickYahooSize,
       onConfirmYahooShip,
       onPickYahooLocation,
-      yahooCarrierLoading,
-      yahooShipCarrierImg,
-      yahooShipCarrierName,
       yahooCanChangeCarrier,
       onChangeYahooCarrier,
       syncLoading,

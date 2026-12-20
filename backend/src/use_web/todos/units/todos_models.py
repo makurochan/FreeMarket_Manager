@@ -145,12 +145,8 @@ class TransactionActionRequest(PydanticModel):
 class YahooShipRequest(PydanticModel):
     """雅虎发货：交易页上的三个必填项。
 
-    ``size`` / ``location`` 必须是**该交易页当前真实提供的选项名**（由
-    ``/yahoo/ship-state`` 返回），不做本地枚举——可选尺寸随配送会社变化。
-
-    ``size`` 取 ゆうパケットポスト / mini 时改走 App API：这两项网页端不下发，``location``
-    也就无从选起（投函型没有発送場所），因此对这两种设了默认值可以不传，但 ``material_code``
-    变成必填（由后端校验，见 ``use_yahoo/app_api/ship.py``）。
+    ``size`` / ``location`` 是交易页上的选项名，不做本地枚举——可选尺寸随配送会社变化。
+    ゆうパケットポスト / mini 不走这里，见 ``YahooShipQrRequest``。
     """
 
     # 品名：雅虎 maxlength=17，超出由后端截断
@@ -159,23 +155,13 @@ class YahooShipRequest(PydanticModel):
     location: str = ""
     # 发货前先「配送会社の変更」成这家（JAPAN_POST / YAMATO）；空串 = 沿用交易当前的配送会社
     carrier: str = Field("", max_length=20)
-    # 专用箱 / 発送用シール / 専用封筒 上二维码的**照片**（data URL，仅投函型需要）。
-    # 由后端解码并提取材料码——与煤炉一样「拍完即提交」，不让用户多按一次校验。
-    material_image: str = ""
-    # 只填表校验、不点「配送コードを表示する」
-    dry_run: bool = False
-
-
-class YahooCarrierOptionsRequest(PydanticModel):
-    """雅虎「配送会社の変更」：读换成这家配送会社（JAPAN_POST / YAMATO）后的可选项。"""
-
-    carrier: str = Field(..., min_length=1, max_length=20)
+    client_token: Optional[str] = None
 
 
 class YahooShipQrRequest(PydanticModel):
     """雅虎投函型（ゆうパケットポスト / mini）发货：拍一张二维码照片就提交。
 
-    与 ``YahooShipRequest`` 的区别只在**执行方式**：这条走任务队列，发行配送コード /
+    与 ``YahooShipRequest`` 的区别：发行配送コード /
     発送通知 / 刷订单 / 软删待办都在后台跑，前台拍完即走。没有 ``location``——
     投函型没有発送場所可选；没有 ``dry_run``——排队的任务不做空跑。
     """
