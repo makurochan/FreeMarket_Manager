@@ -8,7 +8,7 @@
     destroy-on-close
     class="bundle-purchase-dialog"
   >
-    <div v-loading="loading" :element-loading-text="t('dialogs.bundlePurchase.loadingText')">
+    <div v-loading="loading" :element-loading-text="bundleOverlay.state.label || t('dialogs.bundlePurchase.loadingText')">
       <template v-if="bundle">
         <el-alert
           v-if="isDecided"
@@ -146,7 +146,7 @@
 
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="onVisibleChange(false)" :disabled="busy">{{ t('common.close') }}</el-button>
+        <el-button @click="onVisibleChange(false)">{{ t('common.close') }}</el-button>
         <el-button
           v-if="bundle && $can('notifications:bundle')"
           type="danger"
@@ -167,7 +167,6 @@
         </el-button>
       </div>
     </template>
-    <SyncOverlay :state="bundleOverlay.state" />
   </el-dialog>
 </template>
 
@@ -175,9 +174,9 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from '@/utils/notify'
-import { notificationsApi } from '@/api'
+import { notificationsApi, TASK_TYPES } from '@/api'
+import { submitTask } from '@/utils/taskSubmit.js'
 import { useSyncOverlay } from '@/composables/useSyncOverlay'
-import SyncOverlay from '@/components/SyncOverlay.vue'
 
 const { t } = useI18n()
 const bundleOverlay = useSyncOverlay()
@@ -199,7 +198,7 @@ const props = defineProps({
   notificationId: { type: [Number, String], default: null },
 })
 
-const emit = defineEmits(['update:modelValue', 'decided'])
+const emit = defineEmits(['update:modelValue'])
 
 const visible = computed({
   get: () => props.modelValue,
@@ -214,7 +213,6 @@ const items = ref([])
 const formRef = ref(null)
 const shippingFromPath = ref([])
 
-const busy = computed(() => loading.value || accepting.value || rejecting.value)
 
 const DECIDED_STATES = new Set(['ACCEPTED', 'REJECTED', 'EXPIRED'])
 const isDecided = computed(() => {
@@ -391,7 +389,9 @@ async function loadDetail() {
   if (!props.bundleId) return false
   try {
     const params = props.accountId ? { account_id: props.accountId } : undefined
-    const row = await notificationsApi.bundlePurchaseDetail(props.bundleId, params)
+    const bid = props.bundleId
+    const row = await notificationsApi.bundlePurchaseDetail(bid, params)
+    if (props.bundleId !== bid) return true
     applyBundleToForm(row)
     return true
   } catch (e) {
@@ -401,8 +401,12 @@ async function loadDetail() {
   }
 }
 
+// 抓取不锁页面，途中可以关掉弹窗换一件再开：每次打开 / 抓取推进代次，过期的结果直接丢弃
+let syncSeq = 0
+
 async function runSync() {
   if (!props.bundleId) return
+  const seq = ++syncSeq
   loading.value = true
   try {
     await bundleOverlay.run({
@@ -417,11 +421,12 @@ async function runSync() {
           progress_job_id: jobId,
         }),
     })
-    await loadDetail()
+    if (seq === syncSeq && props.modelValue) await loadDetail()
   } catch (e) {
+    if (seq !== syncSeq || !props.modelValue) return
     ElMessage.error(e?.response?.data?.detail || e?.message || t('dialogs.bundlePurchase.syncFailed'))
   } finally {
-    loading.value = false
+    if (seq === syncSeq) loading.value = false
   }
 }
 
@@ -434,76 +439,33 @@ async function onAccept() {
   }
   accepting.value = true
   try {
-    const res = await bundleOverlay.run({
-      title: t('dialogs.bundlePurchase.acceptTitle'),
-      consoleTag: '[合并购买承诺]',
-      pollFn: (jobId) => notificationsApi.getSyncProgress(jobId),
-      actionFn: (jobId) =>
-        notificationsApi.bundlePurchaseDecide(props.bundleId, {
-          action: 'accept',
-          account_id: props.accountId || null,
-          shipping_payer: form.value.shipping_payer || null,
-          shipping_method: form.value.shipping_method || null,
-          shipping_from: form.value.shipping_from || null,
-          shipping_days: form.value.shipping_days || null,
-          progress_job_id: jobId,
-        }),
+    await submitDecision('accept', {
+      shipping_payer: form.value.shipping_payer || null,
+      shipping_method: form.value.shipping_method || null,
+      shipping_from: form.value.shipping_from || null,
+      shipping_days: form.value.shipping_days || null,
     })
-    if (res?.skipped) {
-      ElMessage.warning(
-        t('dialogs.bundlePurchase.acceptSkipped', { reason: res.skipped_reason || '已承諾済み' }),
-      )
-    } else {
-      ElMessage.success(t('dialogs.bundlePurchase.acceptClicked'))
-    }
-    emit('decided', {
-      bundle_id: props.bundleId,
-      account_id: props.accountId || null,
-      action: 'accept',
-      skipped: !!res?.skipped,
-      state: res?.state,
-    })
-    emit('update:modelValue', false)
-    resetState()
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.detail || e?.message || t('dialogs.bundlePurchase.acceptFailed'))
   } finally {
     accepting.value = false
   }
 }
 
+/** 提交到任务队列即关弹窗，结果在 /#/tasks 看 */
+async function submitDecision(action, extra = {}) {
+  const task = await submitTask(
+    TASK_TYPES.NOTIFICATIONS_BUNDLE,
+    { bundle_id: props.bundleId, account_id: props.accountId || bundle.value?.account_id || null, action, ...extra },
+    { t },
+  )
+  if (!task) return
+  emit('update:modelValue', false)
+  resetState()
+}
+
 async function onReject() {
   rejecting.value = true
   try {
-    const res = await bundleOverlay.run({
-      title: t('dialogs.bundlePurchase.rejectTitle'),
-      consoleTag: '[合并购买拒绝]',
-      pollFn: (jobId) => notificationsApi.getSyncProgress(jobId),
-      actionFn: (jobId) =>
-        notificationsApi.bundlePurchaseDecide(props.bundleId, {
-          action: 'reject',
-          account_id: props.accountId || null,
-          progress_job_id: jobId,
-        }),
-    })
-    if (res?.skipped) {
-      ElMessage.warning(
-        t('dialogs.bundlePurchase.rejectSkipped', { reason: res.skipped_reason || '已処理済み' }),
-      )
-    } else {
-      ElMessage.success(t('dialogs.bundlePurchase.rejectClicked'))
-    }
-    emit('decided', {
-      bundle_id: props.bundleId,
-      account_id: props.accountId || null,
-      action: 'reject',
-      skipped: !!res?.skipped,
-      state: res?.state,
-    })
-    emit('update:modelValue', false)
-    resetState()
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.detail || e?.message || t('dialogs.bundlePurchase.rejectFailed'))
+    await submitDecision('reject')
   } finally {
     rejecting.value = false
   }
@@ -520,16 +482,13 @@ watch(
   () => [props.modelValue, props.bundleId],
   async ([open, bid]) => {
     if (!open || !bid) return
+    const seq = ++syncSeq
     loading.value = true
-    try {
-      const ok = await loadDetail()
-      if (!ok) {
-        // 本地无缓存 → 自动触发一次捕获
-        await runSync()
-      }
-    } finally {
-      loading.value = false
-    }
+    const ok = await loadDetail()
+    if (seq !== syncSeq) return
+    // 本地无缓存 → 自动触发一次捕获（loading 由它收尾）
+    if (!ok) await runSync()
+    else loading.value = false
   },
   { immediate: false },
 )

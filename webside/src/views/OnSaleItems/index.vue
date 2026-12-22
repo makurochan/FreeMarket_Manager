@@ -1045,22 +1045,6 @@
         </el-button>
       </template>
     </el-dialog>
-
-    <teleport to="body">
-      <div
-        v-show="syncOverlayVisible"
-        class="on-sale-sync-overlay on-sale-sync-overlay--dark"
-        :class="{ 'on-sale-sync-overlay--failed': syncOverlayFailed }"
-        role="status"
-        aria-live="polite"
-      >
-        <div class="on-sale-sync-overlay__box">
-          <el-icon class="is-loading on-sale-sync-overlay__icon" :size="40"><Loading /></el-icon>
-          <div class="on-sale-sync-overlay__title">{{ syncOverlayTitle }}</div>
-          <div class="on-sale-sync-overlay__step">{{ syncProgressLabel || t('onSaleItems.pleaseWait') }}</div>
-        </div>
-      </div>
-    </teleport>
   </div>
 </template>
 

@@ -8,7 +8,7 @@
     destroy-on-close
     class="desired-price-dialog"
   >
-    <div v-loading="loading" :element-loading-text="t('dialogs.desiredPrice.loadingCapture')">
+    <div v-loading="loading" :element-loading-text="desiredOverlay.state.label || t('dialogs.desiredPrice.loadingCapture')">
       <template v-if="detail">
         <el-alert
           v-if="isDecided"
@@ -95,13 +95,13 @@
                   type="danger"
                   plain
                   :loading="acting === `${row.key}:reject`"
-                  :disabled="busy"
+                  :disabled="busy || submittedKeys.has(row.key)"
                   @click="decide(row, 'reject')"
                 >{{ t('dialogs.desiredPrice.rejectShort') }}</el-button>
                 <el-button
                   type="success"
                   :loading="acting === `${row.key}:accept`"
-                  :disabled="busy"
+                  :disabled="busy || submittedKeys.has(row.key)"
                   @click="decide(row, 'accept')"
                 >{{ t('dialogs.desiredPrice.acceptShort') }}</el-button>
               </template>
@@ -119,7 +119,7 @@
 
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="onVisibleChange(false)" :disabled="busy">{{ t('common.close') }}</el-button>
+        <el-button @click="onVisibleChange(false)">{{ t('common.close') }}</el-button>
         <el-button
           v-if="detail"
           :loading="syncing"
@@ -130,7 +130,6 @@
         </el-button>
       </div>
     </template>
-    <SyncOverlay :state="desiredOverlay.state" />
   </el-dialog>
 </template>
 
@@ -139,9 +138,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from '@/utils/notify'
 import { Star } from '@element-plus/icons-vue'
-import { notificationsApi } from '@/api'
+import { notificationsApi, TASK_TYPES } from '@/api'
+import { submitTask } from '@/utils/taskSubmit.js'
 import { useSyncOverlay } from '@/composables/useSyncOverlay'
-import SyncOverlay from '@/components/SyncOverlay.vue'
 
 const { t } = useI18n()
 const desiredOverlay = useSyncOverlay()
@@ -154,7 +153,7 @@ const props = defineProps({
   notificationId: { type: [Number, String], default: null },
 })
 
-const emit = defineEmits(['update:modelValue', 'decided'])
+const emit = defineEmits(['update:modelValue'])
 
 const visible = computed({
   get: () => props.modelValue,
@@ -165,6 +164,8 @@ const loading = ref(false)
 const syncing = ref(false)
 // 正在处理的那一条：`${offer.key}:${action}`，空串 = 没有
 const acting = ref('')
+// 已提交到任务队列、还没执行的那几条（offer.key）：按钮置灰，免得重复提交
+const submittedKeys = ref(new Set())
 const detail = ref(null)
 
 const busy = computed(() => loading.value || syncing.value || !!acting.value)
@@ -288,7 +289,9 @@ async function loadDetail() {
   if (!props.itemId) return false
   try {
     const params = props.accountId ? { account_id: props.accountId } : undefined
-    const row = await notificationsApi.desiredPriceDetail(props.itemId, params)
+    const iid = props.itemId
+    const row = await notificationsApi.desiredPriceDetail(iid, params)
+    if (props.itemId !== iid) return true
     applyDetail(row)
     return true
   } catch (e) {
@@ -301,8 +304,12 @@ async function loadDetail() {
 // 跟踪本对话框是否打开过浏览器: 仅当打开过才调用 close
 const browserOpened = ref(false)
 
+// 抓取不锁页面，途中可以关掉弹窗换一件再开：每次打开 / 抓取推进代次，过期的结果直接丢弃
+let syncSeq = 0
+
 async function runSync() {
   if (!props.itemId) return
+  const seq = ++syncSeq
   syncing.value = true
   loading.value = true
   browserOpened.value = true
@@ -319,64 +326,37 @@ async function runSync() {
           progress_job_id: jobId,
         }),
     })
-    await loadDetail()
+    if (seq === syncSeq && props.modelValue) await loadDetail()
   } catch (e) {
+    if (seq !== syncSeq || !props.modelValue) return
     ElMessage.error(e?.response?.data?.detail || e?.message || t('dialogs.desiredPrice.syncFailed'))
   } finally {
-    syncing.value = false
-    loading.value = false
+    if (seq === syncSeq) {
+      syncing.value = false
+      loading.value = false
+    }
   }
 }
 
-/** 处理某一个买家的请求；还有别的待处理请求时留在弹窗里，全部处理完才关 */
+/** 处理某一个买家的请求：提交到任务队列；还有别的待处理请求时留在弹窗里，全部提交完才关 */
 async function decide(offer, action) {
   if (busy.value || !offer?.key) return
-  const accept = action === 'accept'
   acting.value = `${offer.key}:${action}`
-  // decide 会启动浏览器执行点击, 标记一下
-  browserOpened.value = true
   try {
-    const res = await desiredOverlay.run({
-      title: t(accept ? 'dialogs.desiredPrice.acceptingTitle' : 'dialogs.desiredPrice.rejectingTitle'),
-      consoleTag: accept ? '[降价请求同意]' : '[降价请求拒绝]',
-      pollFn: (jobId) => notificationsApi.getSyncProgress(jobId),
-      actionFn: (jobId) =>
-        notificationsApi.desiredPriceDecide(props.itemId, {
-          action,
-          offer_key: offer.key,
-          account_id: props.accountId || null,
-          progress_job_id: jobId,
-        }),
-    })
-    if (res?.skipped) {
-      ElMessage.warning(
-        t('dialogs.desiredPrice.skippedMessage', { reason: res.skipped_reason || t('dialogs.desiredPrice.alreadyProcessed') }),
-      )
-    } else {
-      ElMessage.success(t(accept ? 'dialogs.desiredPrice.acceptedMessage' : 'dialogs.desiredPrice.rejectedMessage'))
-    }
-    // decide 完成后后端已关闭浏览器, 这里不必再 close
-    browserOpened.value = false
-    emit('decided', {
-      item_id: props.itemId,
-      account_id: props.accountId || null,
-      action,
-      offer_key: offer.key,
-      skipped: !!res?.skipped,
-      state: res?.state,
-      pending_count: res?.pending_count,
-    })
-    if (Number(res?.pending_count || 0) > 0) {
-      await loadDetail()
-    } else {
-      emit('update:modelValue', false)
-      resetState()
-    }
-  } catch (e) {
-    ElMessage.error(
-      e?.response?.data?.detail || e?.message
-      || t(accept ? 'dialogs.desiredPrice.acceptFailed' : 'dialogs.desiredPrice.rejectFailed'),
+    const task = await submitTask(
+      TASK_TYPES.NOTIFICATIONS_PRICE_OFFER,
+      {
+        item_id: props.itemId,
+        account_id: props.accountId || detail.value?.account_id || null,
+        offer_key: offer.key,
+        action,
+      },
+      { t },
     )
+    if (!task) return
+    submittedKeys.value = new Set([...submittedKeys.value, offer.key])
+    if (offers.value.some((o) => o.status === 'PENDING' && !submittedKeys.value.has(o.key))) return
+    onVisibleChange(false)
   } finally {
     acting.value = ''
   }
@@ -426,16 +406,15 @@ watch(
   () => [props.modelValue, props.itemId],
   async ([open, iid]) => {
     if (!open || !iid) return
+    const seq = ++syncSeq
+    syncing.value = false
+    submittedKeys.value = new Set()
     loading.value = true
-    try {
-      const ok = await loadDetail()
-      if (!ok) {
-        // 本地无缓存 → 自动触发一次捕获
-        await runSync()
-      }
-    } finally {
-      loading.value = false
-    }
+    const ok = await loadDetail()
+    if (seq !== syncSeq) return
+    // 本地无缓存 → 自动触发一次捕获（loading 由它收尾）
+    if (!ok) await runSync()
+    else loading.value = false
   },
   { immediate: false },
 )

@@ -16,16 +16,16 @@
           class="ra-date"
           @change="onCustomRange"
         />
-        <el-select v-model="filters.platform" size="small" class="ra-select" @change="onPlatformChange">
+        <el-select v-model="filters.platform" size="small" class="ra-select" :empty-values="[null, undefined]" @change="onPlatformChange">
           <el-option :label="tr('allPlatforms')" value="" />
           <el-option :label="tr('mercari')" value="mercari" />
           <el-option :label="tr('yahoo')" value="yahoo" />
         </el-select>
-        <el-select v-model="filters.seller_id" size="small" filterable class="ra-select" @change="load">
+        <el-select v-model="filters.seller_id" size="small" filterable class="ra-select" :empty-values="[null, undefined]" @change="load">
           <el-option :label="tr('allAccounts')" value="" />
           <el-option v-for="a in accountOptions" :key="a.value" :label="a.label" :value="a.value" />
         </el-select>
-        <el-select v-model="filters.owner_user_id" size="small" filterable class="ra-select" @change="load">
+        <el-select v-model="filters.owner_user_id" size="small" filterable class="ra-select" :empty-values="[null, undefined]" @change="load">
           <el-option :label="tr('allOwners')" value="" />
           <el-option v-for="u in owners" :key="u.id" :label="u.display_name || u.username" :value="u.id" />
         </el-select>
@@ -71,15 +71,19 @@
               {{ tr('map.title') }}
               <span class="card-note">{{ coverageText }}</span>
             </span>
-            <el-radio-group v-model="metric" size="small">
-              <el-radio-button v-for="m in METRICS" :key="m" :label="m">{{ tr(METRIC_LABEL[m]) }}</el-radio-button>
+            <el-radio-group :model-value="shownMetric" size="small" class="ra-metrics" @change="metric = $event">
+              <el-radio-button v-for="m in METRICS" :key="m" :label="m" :disabled="m === 'pop_index' && !!focus.prefecture">{{ tr(METRIC_LABEL[m]) }}</el-radio-button>
             </el-radio-group>
           </div>
         </template>
         <DeliveryMap
           :geo="mapGeo"
           :format-value="metricFormat"
-          :zero-based="metric !== 'avg_days'"
+          :diverging="shownMetric === 'pop_index'"
+          :detailable="shownMetric !== 'pop_index'"
+          :offices="false"
+          :selected="focus.municipality_code"
+          :detail-rows="mapDetailRows"
           @focus="onFocus"
         />
       </el-card>
@@ -175,7 +179,7 @@
             <span class="card-title">
               <el-icon :color="SERIES[1]"><TrendCharts /></el-icon>
               {{ tr('trend.title') }}
-              <span v-if="trend.new_regions" class="card-note">{{ tr('trend.newRegions', { n: trend.new_regions }) }}</span>
+              <span v-if="comparable && trend.new_regions" class="card-note">{{ tr('trend.newRegions', { n: trend.new_regions }) }}</span>
             </span>
           </div>
         </template>
@@ -189,11 +193,11 @@
             <EChart :option="regionSeriesOption" :height="chartHeight" />
           </div>
         </div>
-        <el-tabs v-model="trendTab" class="ra-tabs">
+        <el-tabs v-if="comparable" v-model="trendTab" class="ra-tabs">
           <el-tab-pane :label="tr('trend.growth')" name="growth" />
           <el-tab-pane :label="tr('trend.decline')" name="decline" />
         </el-tabs>
-        <el-table :data="trend[trendTab]" size="small" class="num-table">
+        <el-table v-if="comparable" :data="trend[trendTab]" size="small" class="num-table">
           <el-table-column prop="name" :label="tr('trend.region')" min-width="140" show-overflow-tooltip />
           <el-table-column :label="tr('trend.current')" width="90" align="right">
             <template #default="{ row }">{{ formatInt(row.current) }}</template>

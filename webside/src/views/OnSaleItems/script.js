@@ -4,7 +4,7 @@ import { ElMessage } from '@/utils/notify'
 import { Loading, WarningFilled, Check, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { onSaleItemApi, shopAccountApi, inventoryApi, authApi, configApi, TASK_TYPES } from '@/api/index.js'
-import { submitTask, submitTasks } from '@/utils/taskSubmit.js'
+import { submitTask, submitTasks, waitTask } from '@/utils/taskSubmit.js'
 import { parseMgmtIdsFromDescription, isCipherMgmtLine } from '@/utils/mgmtIdCipher.js'
 import { mercariImageUrlList } from '@/utils/mercariImage.js'
 import { useMercariAccountStore } from '@/stores/mercariAccount.js'
@@ -57,10 +57,7 @@ export default defineComponent({
     const syncLoading = ref(false)
 
     /** 「从煤炉同步」全屏等待与步骤文案（与后端 progress_job_id 轮询同步） */
-    const syncOverlayVisible = ref(false)
-    const syncOverlayTitle = ref('')
-    const syncOverlayFailed = ref(false)
-    const syncProgressLabel = ref('')
+    let disposed = false
     let syncProgressTimer = null
 
     /** 查看详情弹窗 */
@@ -1258,11 +1255,10 @@ export default defineComponent({
     async function detailViewRefreshFromMercari() {
       const base = detailViewBase.value
       if (!base?.item_id) return
-      await fetchItemDetailForItemId(base.item_id, {
-        reloadAfter: true,
-        platform: platformOf(base),
-      })
       const k = expandKey(base.item_id)
+      await fetchItemDetailForItemId(base.item_id, { platform: platformOf(base) })
+      // 等任务期间弹窗可能已关或换了别的商品，不动它
+      if (disposed || !detailViewVisible.value || expandKey(detailViewBase.value?.item_id) !== k) return
       const found = list.value.find((r) => expandKey(r.item_id) === k)
       if (found) {
         detailViewBase.value = { ...found }
@@ -1279,115 +1275,46 @@ export default defineComponent({
     }
 
     /**
-     * 同步单件商品详情。后端按账号平台分派（煤炉走 MITM 截 items/get，雅虎读商品编辑页），
-     * 两边返回同一个 { sync } 结构；这里的 platform 只决定等待框文案，不改调用目标。
+     * 同步单件商品详情：提交到任务队列，本页不锁，只让这一件的按钮转圈；跑完就地刷新列表。
+     * 后端按账号平台分派（煤炉走 MITM 截 items/get，雅虎读商品编辑页），两边返回同一个 { sync } 结构。
      */
-    async function fetchItemDetailForItemId(itemId, options = {}) {
-      const {
-        accountId = null,
-        silent = false,
-        reloadAfter = true,
-        platform = 'mercari',
-      } = options
-      const isYahoo = platform === 'yahoo'
+    async function fetchItemDetailForItemId(itemId, { platform = 'mercari' } = {}) {
       const iid = String(itemId || '').trim()
       if (!iid) {
-        if (!silent) ElMessage.warning(t('onSaleItems.missingItemId'))
-        return { ok: false }
+        ElMessage.warning(t('onSaleItems.missingItemId'))
+        return
       }
-      if (detailLoadingIds.value.has(iid)) return { ok: false, skipped: true }
-      const next = new Set(detailLoadingIds.value)
-      next.add(iid)
-      detailLoadingIds.value = next
-
-      const showOverlay = !silent
-      const progressJobId = showOverlay
-        ? (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-            ? crypto.randomUUID()
-            : `job_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`)
-        : null
-
-      let pollTimer = null
-      let lastConsoleStep = ''
-      if (showOverlay) {
-        syncOverlayTitle.value = isYahoo
-          ? t('onSaleItems.fetchingDetailFromYahoo')
-          : t('onSaleItems.fetchingDetailFromMercari')
-        syncOverlayFailed.value = false
-        syncProgressLabel.value = t('onSaleItems.connectingServer')
-        syncOverlayVisible.value = true
-        const poll = async () => {
-          try {
-            const pr = await onSaleItemApi.getSyncProgress(progressJobId)
-            const zh = pr?.data?.label_zh
-            if (zh) {
-              syncProgressLabel.value = zh
-              if (zh !== lastConsoleStep) {
-                lastConsoleStep = zh
-                console.log('[获取详情]', zh)
-              }
-            }
-          } catch {
-            /* 轮询失败忽略 */
-          }
-        }
-        await poll()
-        pollTimer = setInterval(poll, 400)
-      }
-
-      let hadError = false
-      let result = { ok: false }
+      if (detailLoadingIds.value.has(iid)) return
+      detailLoadingIds.value = new Set([...detailLoadingIds.value, iid])
       try {
-        const payload = { item_id: iid }
-        if (accountId != null && accountId !== '') payload.account_id = accountId
-        if (progressJobId) payload.progress_job_id = progressJobId
-        const res = await onSaleItemApi.fetchDetail(payload)
-        const sync = res?.data?.sync || {}
-        const ok = Boolean(sync.updated)
-        if (!silent) {
-          if (ok) {
-            ElMessage.success(
-              sync.message ||
-                t('onSaleItems.fetchDetailSuccess', { count: sync.inventory_ids?.length ?? 0, mid: sync.mercari_item_id })
-            )
-          } else {
-            // 未写入的原因两个平台不同：煤炉多半是账号 DPoP 头缺失，雅虎没有 DPoP，
-            // 只可能是说明里没有管理番号/条码
-            ElMessage.warning(
-              sync.message ||
-                t(isYahoo ? 'onSaleItems.fetchDetailNoWriteYahoo' : 'onSaleItems.fetchDetailNoWrite')
-            )
-          }
+        const task = await submitTask(TASK_TYPES.ON_SALE_FETCH_DETAIL, { item_id: iid, platform }, { t })
+        if (!task) return
+        const done = await waitTask(task.id, { isAlive: () => !disposed })
+        if (!done) return
+        if (done.status !== 'success') {
+          ElMessage.error(done.error || t('onSaleItems.fetchDetailFailed'))
+          return
         }
-        if (reloadAfter) await load({ inPlace: true })
-        result = { ok, sync }
-      } catch (e) {
-        hadError = true
-        if (showOverlay) {
-          syncOverlayTitle.value = t('onSaleItems.fetchDetailFailed')
-          syncOverlayFailed.value = true
-          const msg = e?.response?.data?.detail || e?.message || t('onSaleItems.fetchFailed')
-          syncProgressLabel.value = String(msg)
+        const sync = done.result?.sync || {}
+        if (sync.updated) {
+          ElMessage.success(
+            sync.message ||
+              t('onSaleItems.fetchDetailSuccess', { count: sync.inventory_ids?.length ?? 0, mid: sync.mercari_item_id })
+          )
+        } else {
+          // 未写入的原因两个平台不同：煤炉多半是账号 DPoP 头缺失，雅虎没有 DPoP，
+          // 只可能是说明里没有管理番号/条码
+          ElMessage.warning(
+            sync.message ||
+              t(platform === 'yahoo' ? 'onSaleItems.fetchDetailNoWriteYahoo' : 'onSaleItems.fetchDetailNoWrite')
+          )
         }
-        result = { ok: false, error: e }
+        await load({ inPlace: true })
       } finally {
-        if (pollTimer != null) {
-          clearInterval(pollTimer)
-        }
-        if (showOverlay && hadError) {
-          await new Promise((r) => setTimeout(r, 1200))
-        }
-        if (showOverlay) {
-          syncOverlayVisible.value = false
-          syncOverlayTitle.value = t('onSaleItems.syncingFromMercari')
-          syncOverlayFailed.value = false
-          syncProgressLabel.value = ''
-        }
-        const done = new Set(detailLoadingIds.value)
-        done.delete(iid)
-        detailLoadingIds.value = done
+        const rest = new Set(detailLoadingIds.value)
+        rest.delete(iid)
+        detailLoadingIds.value = rest
       }
-      return result
     }
 
     async function fetchItemDetail(row) {
@@ -1482,10 +1409,6 @@ export default defineComponent({
       loading,
       detailLoadingIds,
       syncLoading,
-      syncOverlayVisible,
-      syncOverlayTitle,
-      syncOverlayFailed,
-      syncProgressLabel,
       syncProgressTimer,
       detailViewVisible,
       detailViewLoading,

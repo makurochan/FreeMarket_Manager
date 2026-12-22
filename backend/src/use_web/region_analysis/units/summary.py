@@ -18,6 +18,7 @@ from .regions import (
 )
 
 _TZ_OFFSET_LIMIT_MIN = 14 * 60
+_MIN_PREV_COVERAGE = 0.9
 
 
 def _in_focus(f: Filters, r: Dict[str, Any]) -> bool:
@@ -28,9 +29,9 @@ def _in_focus(f: Filters, r: Dict[str, Any]) -> bool:
     return True
 
 
-def _coverage(f: Filters) -> Dict[str, int]:
+def _coverage(f: Filters, start_ts: Optional[int] = None, end_ts: Optional[int] = None) -> Dict[str, int]:
     """区间内（同样的平台 / 账号 / 归属人筛选）有运单号的已完成订单里，解析出地区的有几单。"""
-    base, params = f.base()
+    base, params = f.base(start_ts, end_ts)
     base = base.replace(" JOIN [delivery_destinations] d", " LEFT JOIN [delivery_destinations] d", 1)
     base = base.replace(" AND d.[prefecture] IS NOT NULL", "", 1)
     row = DatabaseManager().execute_query(
@@ -45,6 +46,12 @@ def _coverage(f: Filters) -> Dict[str, int]:
         tuple(params),
     )[0]
     return {"with_tracking": int(row[0] or 0), "resolved": int(row[1] or 0), "pending": int(row[2] or 0)}
+
+
+def _comparable(cov: Dict[str, int]) -> bool:
+    """上一周期能不能拿来比：配送履历只能查到约 100 天，更早的订单大多没有派送地区，
+    拿那种残缺的上期当分母会算出虚假的增长。"""
+    return cov["with_tracking"] > 0 and cov["resolved"] / cov["with_tracking"] >= _MIN_PREV_COVERAGE
 
 
 def region_analysis_summary(
@@ -77,10 +84,10 @@ def region_analysis_summary(
     )
     rows = fetch_rows(f)
     focus_rows = [r for r in rows if _in_focus(f, r)]
-    # 「全部」没有可比的上一周期
-    prev_rows = [] if all_time else [
-        r for r in fetch_rows(f, rng["prev_start_ts"], rng["prev_end_ts"]) if _in_focus(f, r)
-    ]
+    # 「全部」没有上一周期；上期地区解析不全时同样不比较
+    prev = (rng["prev_start_ts"], rng["prev_end_ts"])
+    comparable = not all_time and _comparable(_coverage(f, *prev))
+    prev_rows = [r for r in fetch_rows(f, *prev) if _in_focus(f, r)] if comparable else []
     return {
         "range": {**rng, "all_time": bool(all_time)},
         "focus": {"prefecture": f.prefecture, "municipality_code": f.municipality_code},
@@ -88,7 +95,7 @@ def region_analysis_summary(
         "regions": build_regions(rows),
         "office_points": build_office_points(rows),
         "totals": build_totals(focus_rows),
-        "previous_totals": build_totals(prev_rows) if not all_time else None,
+        "previous_totals": build_totals(prev_rows) if comparable else None,
         "delivery": build_delivery(f, focus_rows),
         "products": build_products(f),
         "trend": build_trend(f, focus_rows, prev_rows, offset_min * 60),

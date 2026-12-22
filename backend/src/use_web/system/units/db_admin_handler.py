@@ -207,12 +207,23 @@ async def migrate_database(body: SwitchIn) -> SwitchOut:
         st = sync_lock.status()
         label = st.get("label_zh") or "有同步任务"
         raise HTTPException(status_code=409, detail=f"{label}正在进行，请等待其完成后再迁移")
+    # 任务队列的 worker 不持同步锁，出品 / 发货收尾照样会改库：迁移期间暂停领新任务，有任务在跑就拒绝
+    from ....task_queue import worker as task_worker
+    task_worker.pause_claiming()
     try:
-        # 建目标库结构 + 迁移全部数据（逐表校验行数）
-        result = migrator.migrate(source_db, target_dialect, mgr.models)
+        running = task_worker.running_ids()
+        if running:
+            ids = "、".join(f"#{i}" for i in running)
+            raise HTTPException(status_code=409, detail=f"任务队列正在执行任务 {ids}，请等它们结束后再迁移")
+        # 建目标库结构 + 迁移全部数据（逐表校验行数）。放线程里跑：直接在事件循环里执行
+        # 会让所有用户的所有请求一起卡住，直到迁移结束
+        result = await asyncio.to_thread(migrator.migrate, source_db, target_dialect, mgr.models)
+    except HTTPException:
+        raise
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"数据迁移失败：{e}")
     finally:
+        task_worker.resume_claiming()
         sync_lock.end(token)
     if not result["ok"]:
         bad = ", ".join(s["table"] for s in result["mismatch"])

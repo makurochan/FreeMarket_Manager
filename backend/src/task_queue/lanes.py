@@ -66,7 +66,7 @@ def _payload_platform(task_type: str, payload: Dict[str, Any], account_id: Optio
     p = _platform_by("orders", "order_no", str(payload.get("order_no") or "").strip())
     if p:
         return p
-    if task_type == registry.PURCHASES_REFRESH_ONE:
+    if task_type in (registry.PURCHASES_REFRESH_ONE, registry.PURCHASES_SEND_MESSAGE):
         p = _platform_by("purchase_items", "item_id", str(payload.get("item_id") or "").strip())
         if p:
             return p

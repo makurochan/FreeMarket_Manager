@@ -98,6 +98,7 @@ export default {
     menu: {
       dashboard: "システム概要",
       regionAnalysis: "地域分析",
+      gameAnalysis: "ゲーム別分析",
       inventory: "在庫管理",
       orders: "注文管理",
       onSaleItems: "出品中",

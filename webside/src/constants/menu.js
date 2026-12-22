@@ -9,7 +9,6 @@
  */
 export const MENU_ITEMS = [
   { path: '/dashboard', titleKey: 'layout.menu.dashboard', icon: 'Odometer' },
-  { path: '/region-analysis', titleKey: 'layout.menu.regionAnalysis', icon: 'MapLocation' },
   { path: '/inventory', titleKey: 'layout.menu.inventory', icon: 'Goods' },
   { path: '/orders', titleKey: 'layout.menu.orders', icon: 'Tickets' },
   { path: '/on-sale-items', titleKey: 'layout.menu.onSaleItems', icon: 'ShoppingBag' },
@@ -28,8 +27,10 @@ export const MENU_ITEMS = [
       { path: '/system/purchases', titleKey: 'layout.menu.purchases', icon: 'ShoppingCart', group: 'layout.menuGroup.purchase' },
       { path: '/system/purchase-settlement', titleKey: 'layout.menu.purchaseSettlement', icon: 'Wallet', group: 'layout.menuGroup.purchase' },
 
-      // 出售：卖出去的那条账（结算 → 出入库流水）
+      // 出售：卖出去的那条账（结算 → 卖到了哪里 → 出入库流水）
       { path: '/system/settlement', titleKey: 'layout.menu.settlement', icon: 'Coin', group: 'layout.menuGroup.sales' },
+      { path: '/system/region-analysis', titleKey: 'layout.menu.regionAnalysis', icon: 'MapLocation', group: 'layout.menuGroup.sales' },
+      { path: '/system/game-analysis', titleKey: 'layout.menu.gameAnalysis', icon: 'DataAnalysis', group: 'layout.menuGroup.sales' },
       { path: '/system/transactions', titleKey: 'layout.menu.transactions', icon: 'List', group: 'layout.menuGroup.sales' },
 
       // 仓储与包材：货放哪儿、用掉了哪些包材

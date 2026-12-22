@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ....db_manage.database import DatabaseManager
 from ....db_manage.models.orders.order_outbound_line import LINE_INVENTORY_JOINS, inv_col
+from ....task_queue.registry import TODOS_SHIP_CODE
 from . import todos_price_offers as _price_offers
 
 
@@ -89,12 +90,20 @@ _CATEGORY_CONDS = {
     ),
 }
 
-# 「已打包」判定（与前端 isPackedRow 一致）：已发行发货二维码/条形码、非待反馈、
+# 「发货出码」任务排队 / 执行中：点了「发行配送码」就算已打包，不等后台真正出码。
+# 直接看任务的 active_dedup_key（唯一索引，进入终态即置 NULL），待办行上不另存状态：
+# 任务失败 / 取消 / 重启中断后条件自动不成立，行退回「待发货」；成功则由 qr_image_path 接上。
+_SHIP_CODE_PENDING_COND = (
+    "EXISTS (SELECT 1 FROM [task_queue] q"
+    f" WHERE q.[active_dedup_key] = '{TODOS_SHIP_CODE}:' || t.[id])"
+)
+
+# 「已打包」判定（与前端 isPackedRow 一致）：已发行发货二维码/条形码（或正在出码）、非待反馈、
 # 非待收货(Shipped)，且属于待发货类（标题「発送をしてください」或 kind 为待发货类）。
 # 默认列表隐藏这些行，勾选「已打包」筛选后才一并显示。全部字段用 IFNULL/COALESCE 包裹，
 # 保证该条件恒为 0/1（不会因 NULL 让外层 NOT(...) 误排除正常行）。
 _PACKED_COND = (
-    "IFNULL(t.[qr_image_path], '') != ''"
+    f"(IFNULL(t.[qr_image_path], '') != '' OR {_SHIP_CODE_PENDING_COND})"
     " AND COALESCE(t.[awaiting_feedback], 0) = 0"
     " AND IFNULL(t.[kind], '') != 'Shipped'"
     f" AND {_WAIT_SHIPPING_COND}"
@@ -452,6 +461,7 @@ def list_todos(
         + ", (SELECT SUM(COALESCE(l2.[quantity], 1)) FROM [order_outbound_lines] l2"
         " WHERE l2.[order_no] = t.[item_id]) AS ship_qty"
         + ", o.[remark] AS order_title"
+        + f", CASE WHEN {_SHIP_CODE_PENDING_COND} THEN 1 ELSE 0 END AS ship_code_pending"
     )
     # 按「发货期限剩余时间」升序（越紧急越前）排序。截止时刻要由 shipping_duration
     # 文本（「4~7日で発送」）解析天数再与购入时间相加，SQLite / MySQL 的字符串函数不通用，
@@ -472,6 +482,7 @@ def list_todos(
     )
     keys = list(_LIST_COLS) + [
         "account_name", "purchase_time", "order_note", "inventory_linked", "ship_qty", "order_title",
+        "ship_code_pending",
     ]
     items = [dict(zip(keys, row)) for row in rows]
     for it in items:

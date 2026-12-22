@@ -503,7 +503,21 @@
         </div>
       </template>
 
-      <div v-loading="detailLoading" :class="['detail-body', { 'detail-body--compact': isReturnFlowTodo }]">
+      <div v-loading="detailLoading" :element-loading-text="txOverlay.state.label" :class="['detail-body', { 'detail-body--compact': isReturnFlowTodo }]" @input="onScanInput" @click="focusScanSink">
+        <!-- 触屏设备的扫码枪接收框（不可见）：iOS / iPadOS 没有输入框获得焦点时不给网页发按键，见 script.js -->
+        <input
+          v-if="canScannerShip && isTouchDevice"
+          ref="scanSinkEl"
+          class="scan-sink"
+          type="text"
+          inputmode="none"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          tabindex="-1"
+          aria-hidden="true"
+        />
         <!-- 左栏：商品 / 发送元 / 买家 / 发货 -->
         <div class="detail-col detail-col-left">
           <section class="detail-section">
@@ -1840,15 +1854,12 @@
       </div>
     </teleport>
 
-    <SyncOverlay :state="txOverlay.state" />
-
     <DesiredPriceDialog
       v-model="priceOfferDialog.mercari"
       :item-id="priceOfferDialog.row?.item_id || ''"
       :item-name="priceOfferDialog.row?.item_name || ''"
       :account-id="priceOfferDialog.row?.account_id || null"
       :notification-id="priceOfferDialog.row?.notification_id || null"
-      @decided="onPriceOfferHandled"
     />
     <YahooRequestDialog
       v-model="priceOfferDialog.yahoo"

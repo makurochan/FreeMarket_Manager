@@ -1,0 +1,65 @@
+/* 游戏类型分析页：版式沿用系统概览（../Dashboard/style.css），这里只补本页独有的部分 */
+.ga-date {
+  width: 240px;
+}
+.ga-select {
+  width: 150px;
+}
+/* 本页 KPI 没有迷你走势，不用给它留底部空间 */
+.ga-kpi {
+  padding-bottom: 14px;
+}
+.ga-table :deep(.ga-row) {
+  cursor: pointer;
+}
+.ga-table :deep(.ga-row.is-focus > td) {
+  background: #1d2b47;
+}
+.ga-name {
+  color: #e6edf7;
+}
+.ga-company {
+  margin-left: 6px;
+  font-size: 12px;
+  color: #7f8da6;
+}
+.ga-up {
+  color: #0ca30c;
+}
+.ga-down {
+  color: #d03b3b;
+}
+.ga-flat {
+  color: #7f8da6;
+}
+.ga-empty {
+  font-size: 12px;
+  color: #7f8da6;
+  padding: 6px 0;
+}
+.ga-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ga-item-img {
+  width: 36px;
+  height: 36px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.ga-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 六张指标卡在电脑宽度下排成一行 */
+@media (min-width: 1201px) {
+  .ga-kpi-row {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .ga-kpi-row .kpi-value {
+    font-size: 22px;
+  }
+}

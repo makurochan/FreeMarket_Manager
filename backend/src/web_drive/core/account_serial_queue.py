@@ -90,6 +90,12 @@ async def _get_state(queue_key: str) -> _AccountQueueState:
         return st
 
 
+def is_queue_busy(queue_key: str) -> bool:
+    """该队列键下是否有正在执行 / 排队的操作（用于判断浏览器此刻能不能强制关）。"""
+    st = _states.get(queue_key)
+    return bool(st and st.pending > 0)
+
+
 def _account_id_from_queue_key(queue_key: str) -> Optional[int]:
     """``mercari_<id>`` → id;其它(如 ``mercari_prepare`` / GLOBAL_QUEUE_KEY) → None。"""
     if not queue_key.startswith("mercari_"):

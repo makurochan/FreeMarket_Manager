@@ -2,7 +2,7 @@
 """
 合并购买请求承诺 / 拒绝（依頼を承諾する / 依頼を断る）。
 
-- 使用账号主 profile 持久化浏览器（``mercari_{id}``，经 MITM 代理），不走串行队列；
+- 使用账号主 profile 持久化浏览器（``mercari_{id}``，经 MITM 代理）；自己不排队，由调用方（任务处理器）包进账号串行队列；
 - 进入 ``/bundle_offer/{bundle_id}`` 后：
     accept → 按 XPath 填写 4 个 select → 按文本点「依頼を承諾する」
     reject → 直接按文本点「依頼を断る」
@@ -338,7 +338,7 @@ async def decide_bundle_purchase(
     """
     打开 /bundle_offer/{bundle_id}（持久化主 profile + MITM），
     accept 填表 + 点「依頼を承諾する」；reject 直接点「依頼を断る」。
-    完成后关闭浏览器。**不使用队列**。
+    完成后关闭浏览器。调用方须已在账号串行队列内。
     """
     from ...sync.sync_progress import make_sync_reporter
     report = make_sync_reporter(progress_job_id)

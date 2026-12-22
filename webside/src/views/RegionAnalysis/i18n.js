@@ -31,6 +31,9 @@ export default {
         avgPrice: '客单价',
         netIncome: '到手金额',
         avgDays: '平均送达天数',
+        popIndex: '人口指数',
+        lowSample: '样本不足',
+        nOrders: '{n} 单',
       },
       delivery: {
         title: '配送时效',
@@ -104,6 +107,9 @@ export default {
         avgPrice: '客単価',
         netIncome: '受取金額',
         avgDays: '平均配達日数',
+        popIndex: '人口比指数',
+        lowSample: 'サンプル不足',
+        nOrders: '{n} 件',
       },
       delivery: {
         title: '配送日数',
@@ -177,6 +183,9 @@ export default {
         avgPrice: 'Avg. order value',
         netIncome: 'Net received',
         avgDays: 'Avg. delivery days',
+        popIndex: 'Per-capita index',
+        lowSample: 'Small sample',
+        nOrders: '{n} orders',
       },
       delivery: {
         title: 'Delivery time',

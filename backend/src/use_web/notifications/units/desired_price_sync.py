@@ -11,6 +11,10 @@ from ....use_mercari.get_notifications.desired_price.desired_price_sync import (
     sync_desired_price_from_mercari,
 )
 from ....use_mercari.sync.sync_progress import clear_sync_progress
+from ....web_drive.core.account_serial_queue import (
+    queue_key_for_mercari_account,
+    run_mercari_serial_async,
+)
 from .desired_price_models import DesiredPriceSyncRequest
 
 
@@ -18,7 +22,7 @@ _JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,128}$")
 
 
 async def sync_desired_price(req: DesiredPriceSyncRequest) -> Dict[str, Any]:
-    """打开 desired_price 页捕获响应并入库。不走队列, 复用主 profile 浏览器。"""
+    """打开 desired_price 页捕获响应并入库；按账号串行避免与后台任务抢浏览器。"""
     iid = (req.item_id or "").strip()
     if not iid:
         raise HTTPException(status_code=400, detail="item_id 不能为空")
@@ -32,11 +36,14 @@ async def sync_desired_price(req: DesiredPriceSyncRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="invalid progress_job_id")
 
     try:
-        stats = await sync_desired_price_from_mercari(
-            item_id=iid,
-            account_id=aid,
-            notification_id=req.notification_id,
-            progress_job_id=jid,
+        stats = await run_mercari_serial_async(
+            queue_key_for_mercari_account(aid),
+            lambda: sync_desired_price_from_mercari(
+                item_id=iid,
+                account_id=aid,
+                notification_id=req.notification_id,
+                progress_job_id=jid,
+            ),
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))

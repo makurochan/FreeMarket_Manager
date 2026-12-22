@@ -2,8 +2,8 @@
 """
 关闭账号主 profile 浏览器（前端关闭留言弹窗时调用）。
 
-留言弹窗内 sync/post 都不走队列、用持久化主 profile;
-用户关弹窗（点 X 或「关闭」）时,直接关闭浏览器,避免遗留窗口。
+留言 / 降价弹窗里的抓取与后台任务共用账号的 ``__sync`` 会话，都经账号串行队列；
+用户关弹窗时若队列里还有操作在用它就不关（队列空闲后会自动关），否则直接关闭,避免遗留窗口。
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from ....db_manage.models.shop_accounts.shop_account import ShopAccountModel
+from ....web_drive.core.account_serial_queue import is_queue_busy, queue_key_for_mercari_account
 from ....web_drive.core.manager import get_web_drive_manager
 from ....web_drive.core.paths import mercari_automation_key
 
@@ -36,8 +37,10 @@ def _resolve_account_id(account_id: Optional[int]) -> int:
 
 
 async def close_account_browser(account_id: Optional[int] = None) -> Dict[str, Any]:
-    """强制关闭指定账号的主 profile 浏览器。未运行时不报错。"""
+    """关闭指定账号的主 profile 浏览器。未运行时不报错；有操作正在用它时不关。"""
     aid = _resolve_account_id(account_id)
+    if is_queue_busy(queue_key_for_mercari_account(aid)):
+        return {"account_id": int(aid), "closed": False, "skipped": True}
     main_key = mercari_automation_key(int(aid))
     mgr = get_web_drive_manager()
     closed = False

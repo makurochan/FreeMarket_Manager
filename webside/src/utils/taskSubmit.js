@@ -62,6 +62,25 @@ export async function submitTask(taskType, payload = {}, opts = {}) {
 }
 
 /**
+ * 等任务进入终态（页面不锁，只让对应按钮转圈）。
+ * isAlive 返回 false（页面已卸载）或超时返回 null——任务仍在后台继续，结果去 /#/tasks 看。
+ */
+export async function waitTask(taskId, { isAlive = () => true, pollMs = 2500, maxMs = 10 * 60 * 1000 } = {}) {
+  const deadline = Date.now() + maxMs
+  while (isAlive() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, pollMs))
+    let task = null
+    try {
+      task = (await tasksApi.detail(taskId))?.data || null
+    } catch {
+      continue
+    }
+    if (task && ['success', 'failed', 'canceled'].includes(task.status)) return task
+  }
+  return null
+}
+
+/**
  * 批量提交同类型任务（在售「批量修改」用：一次排 N 条 on_sale.revise）。
  * 逐条提交，单条失败不影响其余，最后汇总提示。
  *

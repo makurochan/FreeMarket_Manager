@@ -54,7 +54,39 @@ def _resolve_account_id(task_type: str, payload: Dict[str, Any]) -> Optional[int
             return mercari_id_from_account_key(key)
         except Exception:
             return None
-    return None
+    return _account_id_from_record(task_type, payload)
+
+
+def _account_id_from_record(task_type: str, payload: Dict[str, Any]) -> Optional[int]:
+    """订单 / 购入的留言、取消交易与单件在售详情：账号从本地记录查。
+
+    必须落进任务行：它决定平台通道；关处理弹窗时靠 ``has_active_account_task`` 判断该账号的 ``__todo``
+    浏览器有没有任务在用，账号为空就会被掐断。
+    """
+    from ..db_manage.database import DatabaseManager
+    from ..use_mercari.sync.sync_data import resolve_account_id_by_seller_id
+
+    db = DatabaseManager()
+    if task_type == registry.PURCHASES_SEND_MESSAGE:
+        rows = db.execute_query(
+            "SELECT [account_id] FROM [purchase_items] WHERE [item_id] = ? "
+            "AND [account_id] IS NOT NULL LIMIT 1",
+            (str(payload.get("item_id") or "").strip(),),
+        )
+        return int(rows[0][0]) if rows else None
+    column, table = "[data_user]", "[orders]"
+    if task_type == registry.ORDERS_CANCEL_TRADE:
+        where, value = "[id] = ?", payload.get("order_id")
+    elif task_type == registry.ORDERS_SEND_MESSAGE:
+        where, value = "[order_no] = ?", str(payload.get("order_no") or "").strip()
+    elif task_type == registry.ON_SALE_FETCH_DETAIL:
+        column, table = "[seller_id]", "[on_sale_items]"
+        where, value = "TRIM([item_id]) = ?", str(payload.get("item_id") or "").strip()
+    else:
+        return None
+    rows = db.execute_query(f"SELECT {column} FROM {table} WHERE {where} LIMIT 1", (value,))
+    seller = str(rows[0][0] or "").strip() if rows else ""
+    return resolve_account_id_by_seller_id(seller) if seller else None
 
 
 def submit_task(

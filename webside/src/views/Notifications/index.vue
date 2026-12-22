@@ -21,13 +21,9 @@
           <el-button v-if="$can('notifications:mark_read')" type="success" plain :loading="markAllReadLoading" :disabled="!list.length" @click="onMarkAllRead">
             {{ t('notifications.markAllRead') }}
           </el-button>
-          <el-tooltip :disabled="!syncLockStore.locked" :content="syncLockStore.label" placement="top">
-            <span>
-              <el-button v-if="$can('notifications:sync')" type="primary" :icon="Download" :loading="syncLoading || syncLockStore.locked" :disabled="syncLockStore.locked" @click="runSync">
-                {{ t('notifications.syncFromMercari') }}
-              </el-button>
-            </span>
-          </el-tooltip>
+          <el-button v-if="$can('notifications:sync')" type="primary" :icon="Download" :loading="syncLoading" @click="runSync">
+            {{ t('notifications.syncFromMercari') }}
+          </el-button>
         </div>
       </div>
     </el-card>
@@ -263,26 +259,8 @@
       :item-name="yahooReqItemName"
       :bulk-request-id="yahooReqBulkId"
     />
-
-    <teleport to="body">
-      <div
-        v-show="syncOverlayVisible"
-        class="notifications-sync-overlay notifications-sync-overlay--dark"
-        :class="{ 'notifications-sync-overlay--failed': syncOverlayFailed }"
-        role="status"
-        aria-live="polite"
-      >
-        <div class="notifications-sync-overlay__box">
-          <el-icon class="is-loading notifications-sync-overlay__icon" :size="40"><Loading /></el-icon>
-          <div class="notifications-sync-overlay__title">{{ syncOverlayTitle }}</div>
-          <div class="notifications-sync-overlay__step">{{ syncProgressLabel || t('notifications.pleaseWait') }}</div>
-        </div>
-      </div>
-    </teleport>
   </div>
 </template>
 
 <script src="./script.js"></script>
 <style scoped src="./style.css"></style>
-<!-- 「从煤炉同步」全屏等待（teleport 到 body，须无 scoped；黑色主题） -->
-<style src="./style.global.css"></style>

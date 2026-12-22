@@ -463,6 +463,20 @@
   font-size: 13px;
   color: var(--el-text-color-secondary);
 }
+/* 扫码枪接收框：不可见但必须可聚焦（不能 display:none）；16px 以下 iOS 聚焦时会放大页面 */
+.scan-sink {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+  pointer-events: none;
+}
+
 .detail-body {
   display: grid;
   grid-template-columns: 1fr 1fr;

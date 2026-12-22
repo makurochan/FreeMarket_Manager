@@ -11,12 +11,14 @@ from typing import Any, Dict, Iterable, List, Optional
 from ....db_manage.database import DatabaseManager
 from ...orders.units.order_goods_ratio import owner_amt_by_order
 from ._filters import Filters
+from ._population import PREFECTURE_POPULATION
 
 _DAY = 86400.0
 # 收件 → 送达超过这个天数的视为履历异常（转送 / 保管期满退回等），不计入时效
 _MAX_DAYS = 20
 _HIST_EDGES = (1, 2, 3, 4, 5)
-_SLOW_MIN_ORDERS = 3
+# 样本少于这个数的地区不进最慢 / 最快榜：两三单的平均只是噪声
+_SLOW_MIN_ORDERS = 5
 
 
 def fetch_rows(f: Filters, start_ts: Optional[int] = None, end_ts: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -118,9 +120,17 @@ def build_regions(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             b.add(r)
         return {**b.metrics(), "offices": _top_offices(group)}
 
+    population = sum(PREFECTURE_POPULATION.values())
+
+    def index(pref: str, n: int) -> Optional[float]:
+        """人口指数 = 订单占比 ÷ 人口占比；1 = 与人口相称，> 1 = 买得比人口该有的多。"""
+        pop = PREFECTURE_POPULATION.get(pref)
+        return round((n / len(rows)) / (pop / population), 2) if pop else None
+
     return {
         "prefectures": sorted(
-            ({"prefecture": p, **pack(g)} for p, g in prefs.items()), key=lambda x: -x["orders"]),
+            ({"prefecture": p, "pop_index": index(p, len(g)), **pack(g)} for p, g in prefs.items()),
+            key=lambda x: -x["orders"]),
         "municipalities": sorted(
             ({"code": c, "name": g[0]["mname"], "prefecture": g[0]["prefecture"], **pack(g)}
              for c, g in munis.items()),

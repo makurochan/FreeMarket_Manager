@@ -37,6 +37,21 @@ TODOS_SEND_REACTION = "todos.send_reaction"
 TODOS_CHANGE_SHIPPING = "todos.change_shipping"
 TODOS_SHIP_CODE = "todos.ship_code"
 ACCOUNT_SYNC_DATA = "account.sync_data"
+TODOS_CONFIRM_SHIP = "todos.confirm_ship"
+TODOS_SUBMIT_REVIEW = "todos.submit_review"
+TODOS_BUYER_RECEIPT = "todos.buyer_receipt"
+TODOS_REVISE_AFTER_QR = "todos.revise_after_qr"
+TODOS_CHANGE_METHOD = "todos.change_method"
+NOTIFICATIONS_SYNC = "notifications.sync"
+NOTIFICATIONS_PRICE_OFFER = "notifications.price_offer"
+NOTIFICATIONS_BUNDLE = "notifications.bundle"
+NOTIFICATIONS_COMMENT_POST = "notifications.comment_post"
+NOTIFICATIONS_COMMENT_DELETE = "notifications.comment_delete"
+ORDERS_SEND_MESSAGE = "orders.send_message"
+ORDERS_CANCEL_TRADE = "orders.cancel_trade"
+PURCHASES_SEND_MESSAGE = "purchases.send_message"
+ON_SALE_FETCH_DETAIL = "on_sale.fetch_detail"
+ACCOUNT_FETCH_HISTORY = "account.fetch_history"
 SYSTEM_SHIPPING_DURATION = "system.shipping_duration"
 SYSTEM_BARCODE_HISTORY = "system.barcode_history"
 SYSTEM_PROFILE_HIDE = "system.profile_hide"
@@ -91,6 +106,11 @@ class TaskSpec:
 def _account_scope(payload: Dict[str, Any]) -> str:
     aid = payload.get("account_id")
     return str(aid) if aid is not None else "all"
+
+
+def _todo_ref(payload: Dict[str, Any]) -> str:
+    """待办类任务标题里的对象：商品ID，没有则待办号。"""
+    return str(payload.get("item_id") or "").strip() or f"待办#{payload.get('todo_id')}"
 
 
 def _shipping_duration_scope(payload: Dict[str, Any]) -> str:
@@ -301,6 +321,105 @@ _SPECS: Dict[str, TaskSpec] = {
         title=lambda p: "账号同步数据："
         + (str(p.get("account_name") or "").strip() or f"账号#{p.get('account_id')}"),
     ),
+    TODOS_CONFIRM_SHIP: TaskSpec(
+        task_type=TODOS_CONFIRM_SHIP,
+        label_zh="确认发送",
+        # 以下待办单条操作都按 todo_id 去重：発送通知 / 评价不可撤回，重复排队等于重复提交
+        dedup_key=lambda p: f"{TODOS_CONFIRM_SHIP}:{p.get('todo_id')}",
+        title=lambda p: "确认发送（発送通知）：" + _todo_ref(p),
+    ),
+    TODOS_SUBMIT_REVIEW: TaskSpec(
+        task_type=TODOS_SUBMIT_REVIEW,
+        label_zh="提交评价",
+        dedup_key=lambda p: f"{TODOS_SUBMIT_REVIEW}:{p.get('todo_id')}",
+        title=lambda p: f"提交评价（{'残念だった' if p.get('rating') == 'bad' else '良かった'}）：" + _todo_ref(p),
+    ),
+    TODOS_BUYER_RECEIPT: TaskSpec(
+        task_type=TODOS_BUYER_RECEIPT,
+        label_zh="确认收货",
+        dedup_key=lambda p: f"{TODOS_BUYER_RECEIPT}:{p.get('todo_id')}",
+        title=lambda p: f"确认收货（{'残念だった' if p.get('rating') == 'bad' else '良かった'}）：" + _todo_ref(p),
+    ),
+    TODOS_REVISE_AFTER_QR: TaskSpec(
+        task_type=TODOS_REVISE_AFTER_QR,
+        label_zh="修改发货方式",
+        dedup_key=lambda p: f"{TODOS_REVISE_AFTER_QR}:{p.get('todo_id')}",
+        title=lambda p: "修改发货方式（作废已发行的发货码）：" + _todo_ref(p),
+    ),
+    TODOS_CHANGE_METHOD: TaskSpec(
+        task_type=TODOS_CHANGE_METHOD,
+        label_zh="修改发送方式",
+        dedup_key=lambda p: f"{TODOS_CHANGE_METHOD}:{p.get('todo_id')}",
+        title=lambda p: f"修改发送方式（{p.get('method_label') or p.get('method_category') or ''}）：" + _todo_ref(p),
+    ),
+    NOTIFICATIONS_SYNC: TaskSpec(
+        task_type=NOTIFICATIONS_SYNC,
+        label_zh="通知同步",
+        dedup_key=lambda p: NOTIFICATIONS_SYNC,
+        title=lambda p: "通知同步（全部启用账号）",
+    ),
+    NOTIFICATIONS_PRICE_OFFER: TaskSpec(
+        task_type=NOTIFICATIONS_PRICE_OFFER,
+        label_zh="回复降价请求",
+        # 同一件商品可有多个买家的请求，按「哪一条」去重；同意与拒绝共用一个去重位
+        dedup_key=lambda p: f"{NOTIFICATIONS_PRICE_OFFER}:{p.get('item_id')}:{p.get('offer_key')}",
+        title=lambda p: ("同意" if p.get("action") == "accept" else "拒绝")
+        + f"降价请求：{p.get('item_id') or ''}",
+        platform="mercari",
+    ),
+    NOTIFICATIONS_BUNDLE: TaskSpec(
+        task_type=NOTIFICATIONS_BUNDLE,
+        label_zh="回复合并购买",
+        dedup_key=lambda p: f"{NOTIFICATIONS_BUNDLE}:{p.get('bundle_id')}",
+        title=lambda p: ("同意" if p.get("action") == "accept" else "拒绝")
+        + f"合并购买请求：{p.get('bundle_id') or ''}",
+        platform="mercari",
+    ),
+    NOTIFICATIONS_COMMENT_POST: TaskSpec(
+        task_type=NOTIFICATIONS_COMMENT_POST,
+        label_zh="发送商品留言",
+        dedup_key=lambda p: f"{NOTIFICATIONS_COMMENT_POST}:{p.get('item_id')}",
+        title=lambda p: f"发送商品留言：{p.get('item_id') or ''}",
+        platform="mercari",
+    ),
+    NOTIFICATIONS_COMMENT_DELETE: TaskSpec(
+        task_type=NOTIFICATIONS_COMMENT_DELETE,
+        label_zh="删除商品留言",
+        dedup_key=lambda p: f"{NOTIFICATIONS_COMMENT_DELETE}:{p.get('item_id')}:{p.get('comment_id')}",
+        title=lambda p: f"删除商品留言：{p.get('item_id') or ''}",
+        platform="mercari",
+    ),
+    ORDERS_SEND_MESSAGE: TaskSpec(
+        task_type=ORDERS_SEND_MESSAGE,
+        label_zh="订单回复消息",
+        dedup_key=lambda p: f"{ORDERS_SEND_MESSAGE}:{p.get('order_no')}",
+        title=lambda p: f"订单回复消息：{p.get('order_no') or ''}",
+    ),
+    ORDERS_CANCEL_TRADE: TaskSpec(
+        task_type=ORDERS_CANCEL_TRADE,
+        label_zh="取消交易",
+        dedup_key=lambda p: f"{ORDERS_CANCEL_TRADE}:{p.get('order_id')}",
+        title=lambda p: f"取消交易：{p.get('order_no') or ('订单#' + str(p.get('order_id')))}",
+    ),
+    PURCHASES_SEND_MESSAGE: TaskSpec(
+        task_type=PURCHASES_SEND_MESSAGE,
+        label_zh="购入发留言",
+        dedup_key=lambda p: f"{PURCHASES_SEND_MESSAGE}:{p.get('item_id')}",
+        title=lambda p: f"给卖家发留言：{p.get('item_id') or ''}",
+    ),
+    ON_SALE_FETCH_DETAIL: TaskSpec(
+        task_type=ON_SALE_FETCH_DETAIL,
+        label_zh="获取在售详情",
+        dedup_key=lambda p: f"{ON_SALE_FETCH_DETAIL}:{p.get('item_id')}",
+        title=lambda p: f"获取在售详情：{p.get('item_id') or ''}",
+    ),
+    ACCOUNT_FETCH_HISTORY: TaskSpec(
+        task_type=ACCOUNT_FETCH_HISTORY,
+        label_zh="获取历史数据",
+        dedup_key=lambda p: f"{ACCOUNT_FETCH_HISTORY}:{_account_scope(p)}",
+        title=lambda p: "获取历史订单："
+        + (str(p.get("account_name") or "").strip() or f"账号#{p.get('account_id')}"),
+    ),
     SYSTEM_SHIPPING_DURATION: TaskSpec(
         task_type=SYSTEM_SHIPPING_DURATION,
         label_zh="一键修改发货时效",
@@ -434,4 +553,49 @@ def resolve_handler(task_type: str) -> Callable:
     if tt == SYSTEM_DELIVERY_GEO:
         from .handlers.delivery_geo import handle_delivery_geo
         return handle_delivery_geo
+    if tt == TODOS_CONFIRM_SHIP:
+        from .handlers import todos_actions as _todos_actions
+        return _todos_actions.handle_confirm_ship
+    if tt == TODOS_SUBMIT_REVIEW:
+        from .handlers import todos_actions as _todos_actions
+        return _todos_actions.handle_submit_review
+    if tt == TODOS_BUYER_RECEIPT:
+        from .handlers import todos_actions as _todos_actions
+        return _todos_actions.handle_buyer_receipt
+    if tt == TODOS_REVISE_AFTER_QR:
+        from .handlers import todos_actions as _todos_actions
+        return _todos_actions.handle_revise_after_qr
+    if tt == TODOS_CHANGE_METHOD:
+        from .handlers import todos_actions as _todos_actions
+        return _todos_actions.handle_change_method
+    if tt == NOTIFICATIONS_SYNC:
+        from .handlers import notifications as _notifications
+        return _notifications.handle_sync
+    if tt == NOTIFICATIONS_PRICE_OFFER:
+        from .handlers import notifications as _notifications
+        return _notifications.handle_price_offer
+    if tt == NOTIFICATIONS_BUNDLE:
+        from .handlers import notifications as _notifications
+        return _notifications.handle_bundle
+    if tt == NOTIFICATIONS_COMMENT_POST:
+        from .handlers import notifications as _notifications
+        return _notifications.handle_comment_post
+    if tt == NOTIFICATIONS_COMMENT_DELETE:
+        from .handlers import notifications as _notifications
+        return _notifications.handle_comment_delete
+    if tt == ORDERS_SEND_MESSAGE:
+        from .handlers import orders as _orders
+        return _orders.handle_send_message
+    if tt == ORDERS_CANCEL_TRADE:
+        from .handlers import orders as _orders
+        return _orders.handle_cancel_trade
+    if tt == PURCHASES_SEND_MESSAGE:
+        from .handlers import purchases as _purchases
+        return _purchases.handle_send_message
+    if tt == ON_SALE_FETCH_DETAIL:
+        from .handlers import on_sale as _on_sale
+        return _on_sale.handle_fetch_detail
+    if tt == ACCOUNT_FETCH_HISTORY:
+        from .handlers import orders as _orders
+        return _orders.handle_fetch_history
     raise KeyError(f"未注册的任务类型：{task_type}")

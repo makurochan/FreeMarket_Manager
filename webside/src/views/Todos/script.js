@@ -11,7 +11,6 @@ import { useAuthStore } from '@/stores/auth.js'
 import { useCardWindow } from '@/composables/useCardWindow.js'
 import { useBarcodeScanner } from '@/composables/useBarcodeScanner.js'
 import { useSyncOverlay } from '@/composables/useSyncOverlay'
-import SyncOverlay from '@/components/SyncOverlay.vue'
 import DesiredPriceDialog from '@/components/DesiredPriceDialog.vue'
 import YahooRequestDialog from '@/views/Notifications/YahooRequestDialog.vue'
 import { mercariImageUrl, mercariImageUrlList } from '@/utils/mercariImage.js'
@@ -20,7 +19,6 @@ import { printLabelImage, isBluetoothSupported } from '@/utils/btPrinter/index.j
 
 export default defineComponent({
   components: {
-    SyncOverlay,
     DesiredPriceDialog,
     YahooRequestDialog,
     Loading,
@@ -31,7 +29,7 @@ export default defineComponent({
     const authStore = useAuthStore()
     const router = useRouter()
 
-    // 交易详情类「浏览器自动化」操作的等待覆盖
+    // 「刷新抓取」的步骤文案（显示在处理弹窗内，不锁整页）
     const txOverlay = useSyncOverlay()
 
     const mercariAccountStore = useMercariAccountStore()
@@ -323,8 +321,11 @@ export default defineComponent({
     // 后端抓取接口未接入；先用本地 row 已有字段填充，其他字段留 null 显示占位
     const dash = '—'
     const detailDialogVisible = ref(false)
-    const detailLoading = ref(false)
     const currentRow = ref(null)
+    // 正在抓取详情的待办：todo id → account_id。抓取不锁页面，途中可以关弹窗 / 切到别的待办，
+    // 所以按待办记，而不是一个全局开关
+    const detailFetching = reactive(new Map())
+    const detailLoading = computed(() => detailFetching.has(currentRow.value?.id))
     const detail = reactive(createEmptyDetail())
 
     // ── 雅虎待办：走同一个处理弹窗（同一套布局），只有「发货」这一段换成雅虎的三项表单 ──
@@ -993,6 +994,8 @@ export default defineComponent({
         ship_confirm_code: '',
         ship_tracking_no: '',
         ship_method_label: '',
+        // 上次「确认发送」核验不一致时两边的值（见 onConfirmShipFromBarcode）
+        ship_verify_mismatch: null,
         // 发行后保存到本地的发货二维码图片（/imges/...）
         qr_image_url: '',
         // 发送场所信息（发货码上方「○○から発送」标题/说明/设施图标 URL，煤炉 CDN）
@@ -1678,6 +1681,8 @@ export default defineComponent({
       try {
         const res = await todosApi.list({ page: 1, page_size: 200, packed_only: true })
         candidateCount = Number(res?.total || 0) || (res?.items || []).filter((r) => isPackedRow(r)).length
+        // 出码任务还没跑完的行也列在「已打包」里，但还没有发货码，一键发送不会处理它们
+        candidateCount -= (res?.items || []).filter((r) => r.ship_code_pending && !r.qr_image_path).length
       } catch (e) {
         ElMessage.error(e?.message || t('todos.loadFailed'))
         return
@@ -1725,11 +1730,11 @@ export default defineComponent({
       // 虚拟发货：平台侧已经发完了（买家已收到发货通知），只差实物投函 —— 显示成「待发货」
       // 会让人以为平台那边还有事要做，实际上再点一次发货只会被平台拒绝。
       if (isRow && kindOrRow.virtual_ship_state === 'shipped') return t('todos.kind.virtualShipped')
-      // 待发货：若已发行发货二维码/条形码（qr_image_path），类型显示映射为「已打包」（仅改名称）
+      // 待发货：若已发行发货二维码/条形码（qr_image_path）或出码任务进行中（ship_code_pending），类型显示映射为「已打包」（仅改名称）
       const isWaitShippingKind =
         title === WAIT_SHIPPING_TITLE || KIND_LABEL_KEYS[kind] === 'todos.kind.waitShipping'
       if (isWaitShippingKind) {
-        if (isRow && kindOrRow.qr_image_path) return t('todos.kind.packed')
+        if (isRow && (kindOrRow.qr_image_path || kindOrRow.ship_code_pending)) return t('todos.kind.packed')
         return t('todos.kind.waitShipping')
       }
       if (!kind) return '-'
@@ -1804,10 +1809,11 @@ export default defineComponent({
       return { head: full.slice(0, at), tail, rest: full.slice(at + tail.length) }
     })
     /** 发货扫码中间态（已扫码/失败）：此时包材与「发货/修改」按钮都不该再显示——
-     *  这单已进入扫码流程，包材第一次提交时已记账，发货由重扫任务接管。 */
+     *  这单已进入扫码流程，包材第一次提交时已记账，发货由重扫任务接管。
+     *  出码任务排队 / 执行中（ship_code_pending）同理，不能再点一次发货。 */
     const isShipQrActive = computed(() => {
       const st = currentRow.value?.ship_qr_state
-      return st === 'shipping' || st === 'failed'
+      return st === 'shipping' || st === 'failed' || !!currentRow.value?.ship_code_pending
     })
 
     /** 换一张照片重扫。重扫必须重走完整流程（开浏览器→选尺寸→进扫描页→喂图），
@@ -1928,7 +1934,7 @@ export default defineComponent({
       const title = String(row.title || '').trim()
       const isWaitShippingKind =
         title === WAIT_SHIPPING_TITLE || KIND_LABEL_KEYS[kind] === 'todos.kind.waitShipping'
-      return isWaitShippingKind && !!row.qr_image_path
+      return isWaitShippingKind && !!(row.qr_image_path || row.ship_code_pending)
     }
 
     function displayTs(ms) {
@@ -2476,8 +2482,8 @@ export default defineComponent({
     /** 打开雅虎交易页重读详情。雅虎侧没有 progress_job_id，用弹窗内的 loading 就够。 */
     async function refreshYahooDetail() {
       const todoId = currentRow.value?.id
-      if (!todoId) return
-      detailLoading.value = true
+      if (!todoId || detailFetching.has(todoId)) return
+      detailFetching.set(todoId, currentRow.value.account_id)
       try {
         const d = await todosApi.yahooTradeDetail(todoId)
         // 抓取期间弹窗被关掉/换了待办：结果丢弃，别写到别人的 detail 上
@@ -2488,7 +2494,7 @@ export default defineComponent({
         // axios 拦截器已弹错误；此处保留兜底
         if (!e?.response) ElMessage.error(e?.message || t('todos.yahoo.fetchFailed'))
       } finally {
-        detailLoading.value = false
+        detailFetching.delete(todoId)
       }
     }
 
@@ -2499,15 +2505,20 @@ export default defineComponent({
         return
       }
       if (isYahoo.value) return refreshYahooDetail()
-      detailLoading.value = true
+      const todoId = currentRow.value.id
+      const aid = currentRow.value.account_id
+      if (detailFetching.has(todoId)) return
+      detailFetching.set(todoId, aid)
       try {
         const d = await txOverlay.run({
           title: t('todos.fetchingDetail'),
           consoleTag: '[交易详情]',
           pollFn: (jobId) => todosApi.getSyncProgress(jobId),
           actionFn: (jobId) =>
-            todosApi.fetchTransactionDetail(currentRow.value.id, { progress_job_id: jobId }),
+            todosApi.fetchTransactionDetail(todoId, { progress_job_id: jobId }),
         })
+        // 抓取期间弹窗被关掉 / 换了待办：结果丢弃（后端已写缓存），别写到别人的 detail 上
+        if (currentRow.value?.id !== todoId) return
         if (!d || typeof d !== 'object') {
           ElMessage.warning(t('todos.noDetailData'))
           return
@@ -2516,14 +2527,23 @@ export default defineComponent({
         const merged = { ...d }
         // 部分字段可能为 null，避免覆盖本地预填值
         if (merged.buyer_name == null) delete merged.buyer_name
+        detail.ship_verify_mismatch = null
         Object.assign(detail, merged)
         ElMessage.success(t('todos.detailFetched'))
       } catch (e) {
         // axios 拦截器已弹错误；此处保留兜底
         if (!e?.response) ElMessage.error(e?.message || t('todos.fetchFailed'))
       } finally {
-        detailLoading.value = false
+        detailFetching.delete(todoId)
+        // 弹窗在抓取途中关掉的，那次没关浏览器，这里补关
+        if (currentRow.value?.account_id !== aid) closeTodoBrowser(aid)
       }
+    }
+
+    /** 关掉该账号的处理用浏览器；同账号还有抓取在跑就不关，由它结束时再关 */
+    function closeTodoBrowser(aid) {
+      if (!aid || [...detailFetching.values()].includes(aid)) return
+      todosApi.closeDetailBrowser(aid).catch(() => { /* 忽略关浏览器失败 */ })
     }
 
     /** 雅虎「发货」：打开多级向导（包材 → 尺寸 → 発送場所/扫二维码），与煤炉同一形态。
@@ -3059,7 +3079,8 @@ export default defineComponent({
     // 码里材料码第 7 位就是尺寸（与后端 qr_photo._POST_QR_SIZE_BY_TYPE 同一张表）：
     // C = 专用封筒 → mini，包材只关联一种时直接入队；B = 发送用贴纸 → 先选包材，选完入队。
     // 専用箱还没有样本，其他字母不认，交给人走「发货」手动选。
-    const POST_QR_RE = /^PYP:(\d{2})\/([0-9A-Za-z]{30});?$/
+    // 分隔符放宽、不分大小写：iPad 等设备按自己的键盘布局翻译扫码枪的按键，: 会变成 + 之类，Shift 也可能丢
+    const POST_QR_RE = /PYP[^0-9A-Z]{0,2}(\d{2})[^0-9A-Z]{0,2}([0-9A-Z]{30})(?![0-9A-Z])/i
     const POST_QR_SIZE_BY_TYPE = { B: 'ゆうパケットポスト', C: 'ゆうパケットポストmini' }
     /** 扫码枪扫到的码：{ text, size }；只在向导选定的正是这个尺寸时才代替照片 */
     const scannedShipQr = ref(null)
@@ -3084,17 +3105,21 @@ export default defineComponent({
 
     async function onScannerShip(code) {
       if (!canScannerShip.value || qrSubmitting.value || yahooShipLoading.value) return
-      const m = POST_QR_RE.exec(String(code || '').trim())
+      const raw = String(code || '').normalize('NFKC').trim()
+      const m = POST_QR_RE.exec(raw)
       if (!m) {
-        ElMessage.warning(t('todos.scanShipNotPostQr'))
+        // 带上实际收到的内容：键盘布局 / 输入法不对时一眼能看出来
+        ElMessage.warning(`${t('todos.scanShipNotPostQr')}（${raw.slice(0, 60)}）`)
         return
       }
-      const size = POST_QR_SIZE_BY_TYPE[m[2][6].toUpperCase()]
+      // 前缀不是大写 PYP = Shift 丢了，材料码按大写还原
+      const material = m[0].startsWith('PYP') ? m[2] : m[2].toUpperCase()
+      const size = POST_QR_SIZE_BY_TYPE[material[6].toUpperCase()]
       if (!size) {
         ElMessage.warning(t('todos.scanShipUnknownType'))
         return
       }
-      const text = `PYP:${m[1]}/${m[2]};`
+      const text = `PYP:${m[1]}/${material};`
       resetQrScanState()
       if (isYahoo.value) {
         // 投函型只走 App API，配送会社只能是日本郵便（同虚拟发货）
@@ -3133,6 +3158,50 @@ export default defineComponent({
     }
     // 二维码 38 个字符、大写字母都带 Shift，扫码枪会分段发：间隔放宽（同订单页）
     useBarcodeScanner(onScannerShip, { maxGapMs: 300, idleSubmitMs: 500 })
+
+    // 触屏设备（iPad / 手机）：iOS 没有输入框获得焦点时不给网页发外接键盘的按键，上面的 keydown 监听
+    // 收不到任何东西。所以详情弹窗里放一个不可见的接收框占住焦点，从 input 事件读扫码内容；
+    // Android 输入框里 keydown 的 key 常是 Unidentified，读 input 也正好绕开。
+    const isTouchDevice = window.matchMedia?.('(pointer: coarse)').matches ?? false
+    const scanSinkEl = ref(null)
+    let scanInputTimer = null
+
+    /** 焦点还给接收框；正在别的输入框里打字时不抢 */
+    function focusScanSink() {
+      const el = scanSinkEl.value
+      const cur = document.activeElement
+      if (!el || cur === el) return
+      if (cur && (cur.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(cur.tagName))) return
+      el.focus({ preventScroll: true })
+    }
+
+    /** 等扫码枪发完（同上 500ms）再认。焦点停在备注 / 回复框里时扫进去的码也认，并从框里去掉 */
+    function onScanInput(e) {
+      const el = e.target
+      const isSink = el === scanSinkEl.value
+      clearTimeout(scanInputTimer)
+      if (!isSink && !(canScannerShip.value && POST_QR_RE.test(el.value || ''))) return
+      scanInputTimer = setTimeout(() => {
+        const value = String(el.value || '')
+        if (isSink) {
+          el.value = ''
+          if (value.trim().length >= 4) onScannerShip(value)
+          return
+        }
+        const code = POST_QR_RE.exec(value)?.[0]
+        if (!code) return
+        const at = value.indexOf(code)
+        el.value = value.slice(0, at) + value.slice(at + code.length).replace(/^[^\w\s]?[\r\n]*/, '')
+        el.dispatchEvent(new Event('input', { bubbles: true })) // 让 v-model 跟上
+        onScannerShip(code)
+      }, 500)
+    }
+
+    // 弹窗打开时 el-dialog 的焦点陷阱会先聚焦第一个按钮，等它跑完再接管
+    watch(scanSinkEl, (el) => {
+      if (el) setTimeout(focusScanSink, 100)
+      else clearTimeout(scanInputTimer)
+    })
 
     // ─── 发货二次确认（読み取り成功後の発送確認符号 / 追跡番号 → 用户确认 → 発送通知） ───
     const shipConfirmVisible = ref(false)
@@ -3178,16 +3247,6 @@ export default defineComponent({
       }
     }
 
-    // 调用后端确认发送；force=true 跳过「发送确认符号/追跡番号」核验。
-    function runFinalizePostShipping(id, force) {
-      return txOverlay.run({
-        title: t('todos.finalizingShipping'),
-        consoleTag: '[发货通知]',
-        pollFn: (jobId) => todosApi.getSyncProgress(jobId),
-        actionFn: (jobId) => todosApi.finalizePostShipping(id, { progress_job_id: jobId, force }),
-      })
-    }
-
     // 下面的确认框开了 dangerouslyUseHTMLString：拼进去的值来自平台页面，必须转义
     function escHtml(v) {
       return String(v ?? '').replace(/[&<>"']/g, (c) => ({
@@ -3195,90 +3254,73 @@ export default defineComponent({
       })[c])
     }
 
-    async function onShipConfirmSubmit() {
-      const id = currentRow.value?.id
-      if (!id) return
-      shipConfirmLoading.value = true
-      try {
-        let result = await runFinalizePostShipping(id, false)
-
-        // 核验不一致：缓存的发送确认符号/追跡番号 与 当前页面读到的不一致 → 提示用户，
-        // 让用户决定是否仍要发送（确认后带 force 重试，不一致则可取消，不会误发）。
-        if (result?.verify_mismatch) {
-          const ph = '—'
-          const lines = []
-          if (result.code_mismatch) {
-            lines.push(t('todos.shipVerifyCodeLine', {
-              cached: escHtml(result.cached_confirm_code || ph),
-              page: escHtml(result.page_confirm_code || ph),
-            }))
-          }
-          if (result.tracking_mismatch) {
-            lines.push(t('todos.shipVerifyTrackingLine', {
-              cached: escHtml(result.cached_tracking_no || ph),
-              page: escHtml(result.page_tracking_no || ph),
-            }))
-          }
-          try {
-            await ElMessageBox.confirm(
-              `${t('todos.shipVerifyMismatchMessage')}<br><br>${lines.join('<br>')}`,
-              t('todos.shipVerifyMismatchTitle'),
-              {
-                type: 'warning',
-                dangerouslyUseHTMLString: true,
-                confirmButtonText: t('todos.shipVerifyForceSend'),
-                cancelButtonText: t('common.cancel'),
-              },
-            )
-          } catch {
-            ElMessage.info(t('todos.shipVerifyCancelled'))
-            return
-          }
-          result = await runFinalizePostShipping(id, true)
-        }
-
-        // 仅当后端检测到「購入者の受取をお待ちください」才算发送成功
-        // 注：包材同步与自动出库已提前到「确认并发送」(onConfirmShippingSelection) 时执行，
-        // 此处不再重复，避免包材费用记录重复插入。
-        if (result?.shipped_ok) {
-          ElMessage.success(t('todos.shipNotified'))
-        } else {
-          ElMessage.warning(t('todos.shipNotifyUnconfirmed'))
-        }
-        // 完成后关闭本流程所有弹窗/表单：二次确认 → 发货向导（含拍照页）→ 交易详情
-        // （关交易详情会触发 closeDetailBrowser 关闭有头浏览器会话）
-        stopQrCamera()
-        shipConfirmVisible.value = false
-        shippingDialogVisible.value = false
-        detailDialogVisible.value = false
-        load({ inPlace: true })
-      } catch (e) {
-        if (!e?.response) ElMessage.error(e?.message || t('todos.submitFailed'))
-      } finally {
-        shipConfirmLoading.value = false
+    /** 列出上次核验不一致的两边数值，供确认框展示 */
+    function shipMismatchHtml(m) {
+      const ph = '—'
+      const lines = []
+      if (m.code_mismatch) {
+        lines.push(t('todos.shipVerifyCodeLine', {
+          cached: escHtml(m.cached_confirm_code || ph),
+          page: escHtml(m.page_confirm_code || ph),
+        }))
       }
+      if (m.tracking_mismatch) {
+        lines.push(t('todos.shipVerifyTrackingLine', {
+          cached: escHtml(m.cached_tracking_no || ph),
+          page: escHtml(m.page_tracking_no || ph),
+        }))
+      }
+      return `${t('todos.shipVerifyMismatchMessage')}<br><br>${lines.join('<br>')}`
     }
 
-    function onShipConfirmCancel() {
-      shipConfirmVisible.value = false
+    /** 处理弹窗里的单条操作：提交到任务队列，成功即关弹窗。返回任务（失败 / 重复提交为 null） */
+    async function submitTodoAction(taskType, extra = {}) {
+      const row = currentRow.value
+      if (!row?.id) return null
+      const task = await submitTask(
+        taskType,
+        { todo_id: row.id, account_id: row.account_id ?? null, item_id: row.item_id || '', ...extra },
+        { t },
+      )
+      if (!task) return null
+      shippingDialogVisible.value = false
+      detailDialogVisible.value = false
+      load({ inPlace: true })
+      return task
     }
 
     // ─── 条形码/已发行码场景：详情页「确认发送」按钮（らくらく×セブン等，无需扫码） ───
-    // 先弹系统二次确认，确认后复用 onShipConfirmSubmit：在煤炉点
-    // 「商品を発送したので、発送通知をする」→ 二次确认「発送しました」→ 出库/软删 todo。
+    // 确认后入队：后台在煤炉点「商品を発送したので、発送通知をする」→「発送しました」→ 软删 todo。
+    // 后端发送前会核验 発送確認符号 / 追跡番号，不一致就不发、任务失败并记下两边的值；
+    // 再点这里时把差异列出来，由人决定是否仍要发送（force）。
     async function onConfirmShipFromBarcode() {
       const id = currentRow.value?.id
       if (!id) return
+      const mismatch = detail.ship_verify_mismatch
       try {
-        await ElMessageBox.confirm(
-          t('todos.confirmShipMessage'),
-          t('todos.confirmShipTitle'),
-          { type: 'warning', confirmButtonText: t('todos.confirmShipOk'), cancelButtonText: t('common.cancel') },
-        )
+        if (mismatch) {
+          await ElMessageBox.confirm(shipMismatchHtml(mismatch), t('todos.shipVerifyMismatchTitle'), {
+            type: 'warning',
+            dangerouslyUseHTMLString: true,
+            confirmButtonText: t('todos.shipVerifyForceSend'),
+            cancelButtonText: t('common.cancel'),
+          })
+        } else {
+          await ElMessageBox.confirm(
+            t('todos.confirmShipMessage'),
+            t('todos.confirmShipTitle'),
+            { type: 'warning', confirmButtonText: t('todos.confirmShipOk'), cancelButtonText: t('common.cancel') },
+          )
+        }
       } catch {
         return
       }
-      await onShipConfirmSubmit()
+      shipConfirmLoading.value = true
+      try {
+        await submitTodoAction(TASK_TYPES.TODOS_CONFIRM_SHIP, { force: !!mismatch })
+      } finally {
+        shipConfirmLoading.value = false
+      }
     }
 
     // ─── 「已打包」更改发送：发货向导里选新的尺寸/发货地（雅虎只有発送場所），提交进任务队列 ───
@@ -3318,27 +3360,7 @@ export default defineComponent({
 
     // ─── 已发行二维码后修改发货方式：点「商品サイズや発送方法を修正する」+ 二次确认「変更する」→ 清除二维码 ───
     async function onReviseShippingAfterQr() {
-      if (!currentRow.value?.id) return
-      try {
-        const result = await txOverlay.run({
-          title: t('todos.clickingChangeMethod'),
-          consoleTag: '[修正发货]',
-          pollFn: (jobId) => todosApi.getSyncProgress(jobId),
-          actionFn: (jobId) =>
-            todosApi.reviseShippingAfterQr(currentRow.value.id, { progress_job_id: jobId }),
-        })
-        if (result?.success !== false) {
-          // 清除二维码，恢复原本发货方式选择（UI 自动切回选尺寸/改方式布局）。
-          // currentRow.qr_image_path 也要清，否则 isPackedDetail 仍为 true：
-          // 包材/发货表单保持隐藏，从「已打包」筛选进来的行发货按钮会一直不可用。
-          detail.qr_image_url = ''
-          if (currentRow.value) currentRow.value.qr_image_path = ''
-          loadDetailCache()
-          ElMessage.success(t('todos.reviseQrDone'))
-        }
-      } catch (e) {
-        if (!e?.response) ElMessage.error(e?.message || t('todos.clickFailed'))
-      }
+      await submitTodoAction(TASK_TYPES.TODOS_REVISE_AFTER_QR)
     }
 
     // ─── 修改发货方式（图片三选一：邮局 / yamato / 其他）───
@@ -3410,24 +3432,11 @@ export default defineComponent({
       const choice = changeMethodChoices.value.find((c) => c.category === cat)
       changeMethodLoading.value = true
       try {
-        // 选好类别后才拉起浏览器做模拟操作（开浏览器→点入口→选中→変更する一步完成）
-        await txOverlay.run({
-          title: t('todos.changingShippingMethod'),
-          consoleTag: '[修改发送方式]',
-          pollFn: (jobId) => todosApi.getSyncProgress(jobId),
-          actionFn: (jobId) =>
-            todosApi.confirmChangeShippingMethod(id, {
-              method_category: cat,
-              method_label: choice?.label || '',
-              progress_job_id: jobId,
-            }),
+        const task = await submitTodoAction(TASK_TYPES.TODOS_CHANGE_METHOD, {
+          method_category: cat,
+          method_label: choice?.label || '',
         })
-        ElMessage.success(t('todos.shippingMethodChanged'))
-        changeMethodVisible.value = false
-        // 配送方式变更后刷新交易详情（重新抓取页面状态）
-        onDetailRefresh()
-      } catch (e) {
-        if (!e?.response) ElMessage.error(e?.message || t('todos.submitFailed'))
+        if (task) changeMethodVisible.value = false
       } finally {
         changeMethodLoading.value = false
       }
@@ -3515,29 +3524,7 @@ export default defineComponent({
       }
       reviewLoading.value = true
       try {
-        const result = await txOverlay.run({
-          title: t('todos.submittingReview'),
-          consoleTag: '[提交评价]',
-          pollFn: (jobId) => todosApi.getSyncProgress(jobId),
-          actionFn: (jobId) =>
-            todosApi.submitTransactionReview(currentRow.value.id, text, {
-              rating,
-              progress_job_id: jobId,
-            }),
-        })
-        if (result?.completed) {
-          const note = result.order_refresh_error
-            ? t('todos.orderRefreshErrorNote', { error: result.order_refresh_error })
-            : ''
-          ElMessage.success(`${t('todos.transactionCompletedDetected')}${note}`)
-          // 浏览器已由后端关闭；这里关 dialog（onDetailDialogClose 里的 closeBrowser 是幂等的）
-          detailDialogVisible.value = false
-          load({ inPlace: true }) // 刷新待办列表（todo 已软删，列表中应消失）
-        } else {
-          ElMessage.warning(t('todos.submittedNoComplete'))
-        }
-      } catch (e) {
-        if (!e?.response) ElMessage.error(e?.message || t('todos.submitFailed'))
+        await submitTodoAction(TASK_TYPES.TODOS_SUBMIT_REVIEW, { text, rating })
       } finally {
         reviewLoading.value = false
       }
@@ -3547,7 +3534,7 @@ export default defineComponent({
       detail.review_draft = tpl.text
     }
 
-    // 「确认收货」提交：与 onSubmitReview 同构（复用 txOverlay 全屏等待覆盖），
+    // 「确认收货」提交：与 onSubmitReview 同构（入队即关弹窗），
     // 但**没有二次确认弹窗**——点击即提交，与煤炉页面「評価を投稿する」的单次点击一致。
     async function onSubmitBuyerReceipt() {
       if (!currentRow.value?.id) return
@@ -3559,35 +3546,7 @@ export default defineComponent({
       }
       buyerReceiptLoading.value = true
       try {
-        const result = await txOverlay.run({
-          title: t('todos.submittingBuyerReceipt'),
-          consoleTag: '[确认收货]',
-          pollFn: (jobId) => todosApi.getSyncProgress(jobId),
-          actionFn: (jobId) =>
-            todosApi.confirmBuyerReceipt(currentRow.value.id, {
-              text,
-              rating,
-              progress_job_id: jobId,
-            }),
-        })
-        if (result?.completed) {
-          // 两处刷新各自可能失败，且都不影响「评价已提交」这个既成事实，所以只作为附注
-          const note =
-            (result.order_refresh_error
-              ? t('todos.orderRefreshErrorNote', { error: result.order_refresh_error })
-              : '') +
-            (result.purchase_refresh_error
-              ? t('todos.purchaseRefreshErrorNote', { error: result.purchase_refresh_error })
-              : '')
-          ElMessage.success(`${t('todos.buyerReceiptCompletedDetected')}${note}`)
-          // 浏览器已由后端关闭；这里关 dialog（onDetailDialogClose 里的 closeBrowser 是幂等的）
-          detailDialogVisible.value = false
-          load({ inPlace: true }) // 刷新待办列表（todo 已软删，列表中应消失）
-        } else {
-          ElMessage.warning(t('todos.buyerReceiptNotComplete'))
-        }
-      } catch (e) {
-        if (!e?.response) ElMessage.error(e?.message || t('todos.submitFailed'))
+        await submitTodoAction(TASK_TYPES.TODOS_BUYER_RECEIPT, { text, rating })
       } finally {
         buyerReceiptLoading.value = false
       }
@@ -3644,9 +3603,7 @@ export default defineComponent({
       // 关 dialog 时同步关掉对应账号的 __auto 浏览器（fire-and-forget）。
       // 该端点只认煤炉的 mercari_{id}__todo 会话，雅虎跑在另一套会话上，发过去是空转。
       const aid = currentRow.value?.account_id
-      if (aid && !isYahoo.value) {
-        todosApi.closeDetailBrowser(aid).catch(() => { /* 忽略关浏览器失败 */ })
-      }
+      if (!isYahoo.value) closeTodoBrowser(aid)
       currentRow.value = null
       replyLoading.value = false
       resetInvMatch()
@@ -3738,7 +3695,6 @@ export default defineComponent({
       todosApi,
       useMercariAccountStore,
       useSyncOverlay,
-      SyncOverlay,
       mercariImageUrl,
       mercariImageUrlList,
       t,
@@ -3918,6 +3874,11 @@ export default defineComponent({
       shipQrTail,
       shipQrTextParts,
       isShipQrActive,
+      canScannerShip,
+      isTouchDevice,
+      scanSinkEl,
+      focusScanSink,
+      onScanInput,
       onRetakeShipQr,
       shipQrRetrying,
       onRetryShipQr,
@@ -3966,8 +3927,6 @@ export default defineComponent({
       shipConfirmVisible,
       shipConfirmLoading,
       shipConfirmInfo,
-      onShipConfirmSubmit,
-      onShipConfirmCancel,
       onConfirmShipFromBarcode,
       onClickShippingChangeMethod,
       onReviseShippingAfterQr,

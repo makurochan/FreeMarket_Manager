@@ -67,3 +67,62 @@ async def handle_fetch_item_detail(task: Dict[str, Any]) -> Dict[str, Any]:
         account_id=int(aid) if aid not in (None, "") else None,
     )
     return await fetch_order_item_detail(body)
+
+
+async def handle_fetch_history(task: Dict[str, Any]) -> Dict[str, Any]:
+    """店铺账号「获取历史数据」：全量导入该账号的历史订单。已有订单时业务函数自己会拒绝。"""
+    from ...use_mercari.sync.sync_data import sync_open_orders
+    from ...use_mercari.sync.sync_lock import LABEL_FULL, begin_waiting, end as lock_end
+    from ...web_drive.core.account_serial_queue import (
+        queue_key_for_mercari_account,
+        run_mercari_serial_async,
+    )
+
+    account_id = int((task.get("payload") or {}).get("account_id") or 0)
+    if not account_id:
+        raise ValueError("获取历史数据任务缺少 account_id")
+    token = await begin_waiting("task", LABEL_FULL)
+    try:
+        return await run_mercari_serial_async(
+            queue_key_for_mercari_account(account_id),
+            lambda: sync_open_orders(account_id=account_id),
+        )
+    finally:
+        lock_end(token)
+
+
+async def handle_send_message(task: Dict[str, Any]) -> Dict[str, Any]:
+    """订单详情「回复消息」，按订单平台分派（分派在业务函数里）。"""
+    from ...use_web.orders.units.orders_messages import send_order_message
+    from ...use_web.orders.units.orders_models import SendOrderMessageBody
+    from .todos import _close_todo_browser
+
+    payload = task.get("payload") or {}
+    try:
+        async with progress.bridge(task["id"], "sync") as jid:
+            return await send_order_message(SendOrderMessageBody(
+                order_no=str(payload.get("order_no") or ""),
+                text=str(payload.get("text") or ""),
+                data_user=str(payload.get("data_user") or ""),
+                progress_job_id=jid,
+            ))
+    finally:
+        await _close_todo_browser(int(task.get("account_id") or 0))
+
+
+async def handle_cancel_trade(task: Dict[str, Any]) -> Dict[str, Any]:
+    """卖家取消交易：雅虎直接取消，煤炉提交取消申请。已提交但没读回确认的标成「结果不确定」。"""
+    from ...use_web.orders.units.orders_cancel import cancel_order_trade
+    from .todos import _close_todo_browser
+
+    payload = task.get("payload") or {}
+    order_id = int(payload.get("order_id") or 0)
+    if not order_id:
+        raise ValueError("取消交易任务缺少 order_id")
+    try:
+        result = await cancel_order_trade(order_id, payload)
+    finally:
+        await _close_todo_browser(int(task.get("account_id") or 0))
+    if result.get("warning"):
+        result["submit_uncertain"] = True
+    return result

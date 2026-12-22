@@ -215,11 +215,20 @@ async def _close_todo_browser(account_id: int) -> None:
     """
     if account_id <= 0:
         return
+    from ...web_drive.core.account_serial_queue import (
+        queue_key_for_mercari_account,
+        run_mercari_serial_async,
+    )
     from ...web_drive.core.manager import get_web_drive_manager
     from ...web_drive.core.paths import mercari_todo_key
 
     try:
-        await get_web_drive_manager().close_session(mercari_todo_key(account_id), force=True)
+        # 经账号串行队列关：页面上的「刷新抓取」等前台操作与任务共用这个会话，
+        # 直接关会把刚好接着跑的那次抓取掐断
+        await run_mercari_serial_async(
+            queue_key_for_mercari_account(account_id),
+            lambda: get_web_drive_manager().close_session(mercari_todo_key(account_id), force=True),
+        )
     except Exception as exc:  # noqa: BLE001 收尾失败不该让「消息已发出」变成任务失败
         log.warning("[task_queue] 关闭 __todo 浏览器失败 account_id=%s：%s", account_id, exc)
 

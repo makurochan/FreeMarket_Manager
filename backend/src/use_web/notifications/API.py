@@ -5,7 +5,6 @@
 - 从 use_web/API.py 接收前缀 /mercariV2/src/use_web/notifications
 - 完整 URL 示例:
     GET   /mercariV2/src/use_web/notifications
-    POST  /mercariV2/src/use_web/notifications/sync
     GET   /mercariV2/src/use_web/notifications/kinds
     GET   /mercariV2/src/use_web/notifications/chip-counts
     POST  /mercariV2/src/use_web/notifications/mark-read
@@ -14,17 +13,17 @@
 合并购买请求（BundleRequestCreated）相关：
     POST  /mercariV2/src/use_web/notifications/bundle-purchase/sync
     GET   /mercariV2/src/use_web/notifications/bundle-purchase/{bundle_id}
-    POST  /mercariV2/src/use_web/notifications/bundle-purchase/{bundle_id}/decide
 
 降价请求（DesiredPriceOfferCreated）相关：
     POST  /mercariV2/src/use_web/notifications/desired-price/sync
     GET   /mercariV2/src/use_web/notifications/desired-price/{item_id}
-    POST  /mercariV2/src/use_web/notifications/desired-price/{item_id}/decide
     POST  /mercariV2/src/use_web/notifications/desired-price/close
 
 留言（Comment）相关：
     POST  /mercariV2/src/use_web/notifications/item-comment/sync
-    POST  /mercariV2/src/use_web/notifications/item-comment/post
+
+「同步通知 / 同意·拒绝 / 发送·删除留言」没有 HTTP 端点：都走任务队列的 ``notifications.*``
+（task_queue/handlers/notifications.py）。
 """
 
 import re
@@ -34,42 +33,32 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ...page_access import require_feature
 
-from ...use_mercari.get_notifications.bundle_purchase.bundle_purchase_decide import (
-    BundleAlreadyDecidedError,
-    decide_bundle_purchase,
-)
-from ...use_mercari.get_notifications.desired_price.desired_price_decide import (
-    DesiredPriceAlreadyDecidedError,
-    decide_desired_price,
-)
 from ...use_mercari.get_notifications.item_comment.item_comment_close import close_account_browser
-from ...use_mercari.get_notifications.item_comment.item_comment_post import post_item_comment
 from ...use_mercari.get_notifications.item_comment.item_comment_sync import (
+    _resolve_account_id as _resolve_comment_account_id,
     sync_item_comments_from_mercari,
 )
 from ...use_mercari.get_to_du_list.transaction_detail import translate_text
-from ...use_mercari.sync.sync_progress import clear_sync_progress, get_sync_progress
-from .units.bundle_purchase_models import (
-    BundlePurchaseDecideRequest,
-    BundlePurchaseSyncRequest,
+from ...use_mercari.sync.sync_progress import clear_sync_progress
+from ...web_drive.core.account_serial_queue import (
+    queue_key_for_mercari_account,
+    run_mercari_serial_async,
 )
+from .units.bundle_purchase_models import BundlePurchaseSyncRequest
 from .units.bundle_purchase_query import get_bundle_purchase
 from .units.bundle_purchase_sync import sync_bundle_purchase
 from .units.desired_price_models import (
     DesiredPriceCloseRequest,
-    DesiredPriceDecideRequest,
     DesiredPriceSyncRequest,
 )
 from .units.desired_price_query import get_desired_price_offer
 from .units.desired_price_sync import sync_desired_price
 from .units.item_comment_models import (
     ItemCommentCloseRequest,
-    ItemCommentDeleteRequest,
-    ItemCommentPostRequest,
     ItemCommentSyncRequest,
     ItemCommentTranslateRequest,
 )
-from .units.notifications_models import MarkReadRequest, SyncNotificationsRequest
+from .units.notifications_models import MarkReadRequest
 from .units.notifications_query import (
     count_notifications_by_chip,
     list_kinds,
@@ -77,7 +66,7 @@ from .units.notifications_query import (
     mark_all_read,
     mark_read,
 )
-from .units.notifications_sync import notifications_sync_progress, sync_notifications
+from .units.notifications_sync import notifications_sync_progress
 
 router = APIRouter()
 
@@ -170,10 +159,6 @@ def _mark_all_read_endpoint(
     )
 
 
-async def _sync_endpoint(req: SyncNotificationsRequest) -> Dict[str, Any]:
-    return await sync_notifications(req)
-
-
 # ─────────── 合并购买请求 ───────────
 
 
@@ -188,50 +173,6 @@ def _bundle_purchase_detail_endpoint(
     if row is None:
         raise HTTPException(status_code=404, detail="未找到合并购买请求，请先「同步」一次")
     return row
-
-
-async def _bundle_purchase_decide_endpoint(
-    bundle_id: str, req: BundlePurchaseDecideRequest
-) -> Dict[str, Any]:
-    """承诺 / 拒绝合并购买请求。不走队列：直接复用主 profile 浏览器、点击后关闭。"""
-    act = (req.action or "").strip().lower()
-    if act not in ("accept", "reject"):
-        raise HTTPException(status_code=400, detail="action 必须是 accept / reject")
-    if act == "accept":
-        missing = [
-            name
-            for name, val in (
-                ("shipping_payer", req.shipping_payer),
-                ("shipping_method", req.shipping_method),
-                ("shipping_from", req.shipping_from),
-                ("shipping_days", req.shipping_days),
-            )
-            if not (val or "").strip()
-        ]
-        if missing:
-            raise HTTPException(
-                status_code=400,
-                detail=f"承诺前必须填写以下字段: {', '.join(missing)}",
-            )
-    jid = _validate_jid(req.progress_job_id)
-    try:
-        return await decide_bundle_purchase(
-            bundle_id=bundle_id,
-            account_id=req.account_id,
-            action=act,
-            shipping_payer=req.shipping_payer,
-            shipping_method=req.shipping_method,
-            shipping_from=req.shipping_from,
-            shipping_days=req.shipping_days,
-            progress_job_id=jid,
-        )
-    except BundleAlreadyDecidedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    finally:
-        if jid:
-            clear_sync_progress(jid)
 
 
 # ─────────── 降价请求（DesiredPriceOfferCreated） ───────────
@@ -250,31 +191,6 @@ def _desired_price_detail_endpoint(
             status_code=404, detail="未找到降价请求，请先「同步」一次"
         )
     return row
-
-
-async def _desired_price_decide_endpoint(
-    item_id: str, req: DesiredPriceDecideRequest
-) -> Dict[str, Any]:
-    """同意 / 拒绝降价请求。不走队列：直接复用主 profile 浏览器, 点击后关闭。"""
-    act = (req.action or "").strip().lower()
-    if act not in ("accept", "reject"):
-        raise HTTPException(status_code=400, detail="action 必须是 accept / reject")
-    jid = _validate_jid(req.progress_job_id)
-    try:
-        return await decide_desired_price(
-            item_id=item_id,
-            account_id=req.account_id,
-            action=act,
-            offer_key=(req.offer_key or "").strip() or None,
-            progress_job_id=jid,
-        )
-    except DesiredPriceAlreadyDecidedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    finally:
-        if jid:
-            clear_sync_progress(jid)
 
 
 async def _desired_price_close_endpoint(req: DesiredPriceCloseRequest) -> Dict[str, Any]:
@@ -298,52 +214,19 @@ async def _item_comment_sync_endpoint(req: ItemCommentSyncRequest) -> Dict[str, 
         raise HTTPException(status_code=400, detail="item_id 不能为空")
     jid = _validate_jid(req.progress_job_id)
     try:
-        return await sync_item_comments_from_mercari(
-            item_id=iid, account_id=req.account_id, progress_job_id=jid,
+        aid = _resolve_comment_account_id(req.account_id)
+        # 与后台任务共用账号的 __sync 会话，必须排队，否则会把任务正开着的页面导航走
+        return await run_mercari_serial_async(
+            queue_key_for_mercari_account(aid),
+            lambda: sync_item_comments_from_mercari(
+                item_id=iid, account_id=aid, progress_job_id=jid,
+            ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
         if jid:
             clear_sync_progress(jid)
-
-
-async def _item_comment_post_endpoint(req: ItemCommentPostRequest) -> Dict[str, Any]:
-    iid = (req.item_id or "").strip()
-    msg = (req.message or "").strip()
-    if not iid:
-        raise HTTPException(status_code=400, detail="item_id 不能为空")
-    if not msg:
-        raise HTTPException(status_code=400, detail="评论内容不能为空")
-    jid = _validate_jid(req.progress_job_id)
-    try:
-        return await post_item_comment(
-            item_id=iid, message=msg, account_id=req.account_id, progress_job_id=jid,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except RuntimeError as exc:
-        # 「点了按钮但评论没出现在列表里」等确凿失败：detail 必须是可读字符串，
-        # 前端拦截器直接把它显示给用户（默认 500 只会显示 Internal Server Error）
-        raise HTTPException(status_code=500, detail=str(exc))
-    finally:
-        if jid:
-            clear_sync_progress(jid)
-
-
-async def _item_comment_delete_endpoint(req: ItemCommentDeleteRequest) -> Dict[str, Any]:
-    """卖家删除自己商品上的一条评论（复用账号主 profile 浏览器，与发评论同一会话）。"""
-    from ...use_mercari.get_notifications.item_comment.item_comment_delete import delete_item_comment
-
-    try:
-        return await delete_item_comment(
-            item_id=req.item_id, comment_id=req.comment_id, message=req.message,
-            account_id=req.account_id,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except RuntimeError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
 
 
 async def _item_comment_close_endpoint(req: ItemCommentCloseRequest) -> Dict[str, Any]:
@@ -378,7 +261,6 @@ def _f(*keys):
     return [Depends(require_feature(*keys))]
 
 
-router.add_api_route("/sync", _sync_endpoint, methods=["POST"], dependencies=_f("notifications:sync"))
 router.add_api_route(
     "/sync-progress/{job_id}", notifications_sync_progress, methods=["GET"]
 )
@@ -393,12 +275,6 @@ router.add_api_route(
 router.add_api_route(
     "/bundle-purchase/{bundle_id}", _bundle_purchase_detail_endpoint, methods=["GET"]
 )
-router.add_api_route(
-    "/bundle-purchase/{bundle_id}/decide",
-    _bundle_purchase_decide_endpoint,
-    methods=["POST"],
-    dependencies=_f("notifications:bundle"),
-)
 
 router.add_api_route(
     "/desired-price/sync", _desired_price_sync_endpoint, methods=["POST"]
@@ -409,26 +285,12 @@ router.add_api_route(
 router.add_api_route(
     "/desired-price/{item_id}", _desired_price_detail_endpoint, methods=["GET"]
 )
-router.add_api_route(
-    "/desired-price/{item_id}/decide",
-    _desired_price_decide_endpoint,
-    methods=["POST"],
-    dependencies=_f("notifications:price_offer", "todos:price_offer"),
-)
 
 router.add_api_route(
     "/item-comment/sync", _item_comment_sync_endpoint, methods=["POST"]
 )
 router.add_api_route(
-    "/item-comment/post", _item_comment_post_endpoint, methods=["POST"],
-    dependencies=_f("notifications:comment"),
-)
-router.add_api_route(
     "/item-comment/close", _item_comment_close_endpoint, methods=["POST"]
-)
-router.add_api_route(
-    "/item-comment/delete", _item_comment_delete_endpoint, methods=["POST"],
-    dependencies=_f("notifications:comment"),
 )
 router.add_api_route(
     "/item-comment/translate", _item_comment_translate_endpoint, methods=["POST"]

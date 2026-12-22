@@ -563,18 +563,18 @@ export default defineComponent({
     }
 
     // 单条重抓取引画面详情。同样走任务队列——它是一次浏览器自动化，不能挂在 HTTP 请求上。
-    // 以买家身份给卖家发留言：发完提交 refresh_one 重抓（留言只认取引详情抓回来的那份）
+    // 以买家身份给卖家发留言：任务里发完顺带重抓取引详情（留言只认抓回来的那份）
     const messageSending = ref(false)
     async function sendMessage(row, text, done) {
       if (!row?.item_id || messageSending.value) return
       messageSending.value = true
       try {
-        await purchaseApi.sendMessage(row.item_id, text)
-        ElMessage.success(t('purchases.messageSent'))
+        const task = await submitTask(TASK_TYPES.PURCHASES_SEND_MESSAGE, { item_id: row.item_id, text }, { t })
+        if (!task) return
         done?.()
-        await refreshDetail(row)
-      } catch {
-        // http 拦截器已弹出原因
+        // 留言缓存作废，发完后再打开详情就能看到新的一条
+        delete messages[row.item_id]
+        if (detailVisible.value && detailRow.value?.item_id === row.item_id) loadMessages(row.item_id)
       } finally {
         messageSending.value = false
       }

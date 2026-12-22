@@ -5,7 +5,7 @@
 - 打开账号主 profile 浏览器 → 导航到 ``jp.mercari.com/item/{item_id}``
 - 经 MITM 截获 ``items/get`` 响应 → 提取商品基本信息 + ``comments`` 列表
 - 不写库；调用方拿到结构化数据后直接返回前端展示
-- **不使用队列**（与 bundle_purchase_decide 一致：直接复用主 profile 浏览器，
+- 自己不排队，由调用方（HTTP 入口）放进账号串行队列（复用主 profile 浏览器，
   完成后由队列空闲计时关闭即可）
 """
 

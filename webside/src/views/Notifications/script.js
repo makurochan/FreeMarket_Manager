@@ -4,9 +4,9 @@ import { useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '@/utils/notify'
 import { Download, Loading } from '@element-plus/icons-vue'
-import { notificationsApi } from '@/api'
+import { notificationsApi, TASK_TYPES } from '@/api'
+import { submitTask } from '@/utils/taskSubmit.js'
 import { useMercariAccountStore } from '@/stores/mercariAccount.js'
-import { useSyncLockStore } from '@/stores/syncLock.js'
 import { useViewModeStore } from '@/stores/viewMode.js'
 import BundlePurchaseDialog from '@/components/BundlePurchaseDialog.vue'
 import ItemCommentDialog from '@/components/ItemCommentDialog.vue'
@@ -34,7 +34,6 @@ export default defineComponent({
     const { t } = useI18n()
     const router = useRouter()
     const mercariAccountStore = useMercariAccountStore()
-    const syncLockStore = useSyncLockStore()
 
     const KIND_LABEL_KEYS = {
       Like: 'notifications.kindLike',
@@ -164,13 +163,6 @@ export default defineComponent({
     const markReadLoadingIds = ref(new Set())
     const markAllReadLoading = ref(false)
 
-    /** 「从煤炉同步」全屏等待与步骤文案（与后端 progress_job_id 轮询同步） */
-    const syncOverlayVisible = ref(false)
-    const syncOverlayTitle = ref(t('notifications.syncingFromMercari'))
-    const syncOverlayFailed = ref(false)
-    const syncProgressLabel = ref('')
-    let syncProgressTimer = null
-
     /** 平台标签：历史数据无值时按煤炉处理 */
     function platformOf(row) {
       return String(row?.platform ?? '').trim() || 'mercari'
@@ -267,71 +259,11 @@ export default defineComponent({
         return
       }
 
-      const progressJobId =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `job_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`
-
-      let lastConsoleStep = ''
-      async function pollSyncProgress() {
-        try {
-          const pr = await notificationsApi.getSyncProgress(progressJobId)
-          const d = pr?.data
-          const zh = d?.label_zh
-          if (zh) {
-            syncProgressLabel.value = zh
-            if (zh !== lastConsoleStep) {
-              lastConsoleStep = zh
-              console.log('[通知同步]', zh)
-            }
-          }
-        } catch {
-          /* 轮询失败忽略 */
-        }
-      }
-
-      syncOverlayTitle.value = t('notifications.syncingFromMercari')
-      syncOverlayFailed.value = false
-      syncProgressLabel.value = t('notifications.connectingServer')
-      syncOverlayVisible.value = true
+      // 提交到任务队列即返回；执行进度在 /#/tasks 查看，不阻塞本页
       syncLoading.value = true
-      await pollSyncProgress()
-      syncProgressTimer = setInterval(pollSyncProgress, 1000)
-
-      let syncHadError = false
       try {
-        const d = (await notificationsApi.sync({ progress_job_id: progressJobId })) || {}
-        ElMessageBox.alert(
-          t('notifications.syncResultContent', {
-            accountCount: d.account_count ?? 0,
-            failCount: d.fail_count ?? 0,
-            inserted: d.inserted ?? 0,
-            updated: d.updated ?? 0,
-            total: d.total ?? 0,
-          }),
-          t('notifications.syncResultTitle'),
-          { type: 'success', confirmButtonText: t('dialog.confirmBtn'), closeOnClickModal: true },
-        ).catch(() => {})
-        await load()
-      } catch (e) {
-        syncHadError = true
-        syncOverlayTitle.value = t('notifications.syncFailed')
-        syncOverlayFailed.value = true
-        const msg = e?.response?.data?.detail || e?.message || t('notifications.syncFailed')
-        syncProgressLabel.value = String(msg)
-        ElMessage.error(msg)
+        await submitTask(TASK_TYPES.NOTIFICATIONS_SYNC, {}, { t })
       } finally {
-        if (syncProgressTimer != null) {
-          clearInterval(syncProgressTimer)
-          syncProgressTimer = null
-        }
-        if (syncHadError) {
-          await new Promise((r) => setTimeout(r, 1200))
-        }
-        syncOverlayVisible.value = false
-        syncOverlayTitle.value = t('notifications.syncingFromMercari')
-        syncOverlayFailed.value = false
-        syncProgressLabel.value = ''
         syncLoading.value = false
       }
     }
@@ -602,16 +534,7 @@ export default defineComponent({
 
     onMounted(() => {
       mercariAccountStore.ensureLoaded()
-      syncLockStore.subscribe()
       load()
-    })
-
-    onBeforeUnmount(() => {
-      if (syncProgressTimer != null) {
-        clearInterval(syncProgressTimer)
-        syncProgressTimer = null
-      }
-      syncLockStore.unsubscribe()
     })
 
     return {
@@ -631,7 +554,6 @@ export default defineComponent({
       DesiredPriceDialog,
       t,
       mercariAccountStore,
-      syncLockStore,
       KIND_LABEL_KEYS,
       KIND_TAG_TYPES,
       KIND_ACTION,
@@ -651,11 +573,6 @@ export default defineComponent({
       syncLoading,
       markReadLoadingIds,
       markAllReadLoading,
-      syncOverlayVisible,
-      syncOverlayTitle,
-      syncOverlayFailed,
-      syncProgressLabel,
-      syncProgressTimer,
       listParams,
       countParams,
       loadChipCounts,

@@ -5,7 +5,7 @@
 - 打开账号主 profile 浏览器 -> 导航到 jp.mercari.com/item/{item_id}/desired_price
 - 经 MITM 截获 aggregatedDesiredPriceItems 响应 + items/get 响应
 - 解析后 UPSERT 到 desired_price_offers 表
-- 不走队列(与 bundle_purchase_decide / item_comment_sync 一致):
+- 自己不排队,由调用方(HTTP 入口 / 通知同步)放进账号串行队列:
   使用持久化主 profile, 由队列空闲计时关闭。
 """
 

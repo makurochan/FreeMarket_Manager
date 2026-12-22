@@ -354,14 +354,22 @@ async def close_detail_browser(account_id: int) -> Dict[str, Any]:
 
     from .....task_queue import has_active_account_task
     from .....task_queue.registry import (
+        ORDERS_CANCEL_TRADE,
+        ORDERS_SEND_MESSAGE,
+        PURCHASES_SEND_MESSAGE,
         TODOS_ACCEPT_CANCELLATION,
+        TODOS_BUYER_RECEIPT,
+        TODOS_CHANGE_METHOD,
         TODOS_CHANGE_SHIPPING,
         TODOS_CONFIRM_CANCELLATION,
+        TODOS_CONFIRM_SHIP,
         TODOS_RETURN_ADDRESS,
+        TODOS_REVISE_AFTER_QR,
         TODOS_SEND_MESSAGE,
         TODOS_SEND_REACTION,
         TODOS_SHIP_CODE,
         TODOS_SHIPPING_QR,
+        TODOS_SUBMIT_REVIEW,
     )
 
     # 每加一个「占用 __todo 会话」的任务类型都要登记到这里，否则关弹窗会掐断它
@@ -374,6 +382,14 @@ async def close_detail_browser(account_id: int) -> Dict[str, Any]:
         (TODOS_SEND_REACTION, "发送反应表情"),
         (TODOS_CHANGE_SHIPPING, "更改发送"),
         (TODOS_SHIP_CODE, "发货出码"),
+        (TODOS_CONFIRM_SHIP, "确认发送"),
+        (TODOS_REVISE_AFTER_QR, "修改发货方式"),
+        (TODOS_CHANGE_METHOD, "修改发送方式"),
+        (TODOS_SUBMIT_REVIEW, "提交评价"),
+        (TODOS_BUYER_RECEIPT, "确认收货"),
+        (ORDERS_SEND_MESSAGE, "订单回复消息"),
+        (ORDERS_CANCEL_TRADE, "取消交易"),
+        (PURCHASES_SEND_MESSAGE, "购入发留言"),
     )
     for task_type, what in _BROWSER_HOLDING_TASKS:
         if has_active_account_task(task_type, aid):

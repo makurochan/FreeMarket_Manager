@@ -122,6 +122,30 @@ def _clear_qr_image(todo_id: int) -> None:
     except Exception as exc:
         log.warning("[shipping] 清除二维码失败 todo_id=%s: %s", todo_id, exc)
 
+def persist_ship_verify_mismatch(todo_id: int, result: Dict[str, Any]) -> None:
+    """记下「确认发送」核验不一致的两边数值（detail_json.ship_verify_mismatch），供处理弹窗提示。
+
+    重新抓取详情会整体覆盖 detail_json，这条提示随之消失。
+    """
+    keys = (
+        "code_mismatch", "tracking_mismatch",
+        "cached_confirm_code", "page_confirm_code",
+        "cached_tracking_no", "page_tracking_no",
+    )
+    db = DatabaseManager()
+    try:
+        rows = db.execute_query(
+            "SELECT [detail_json] FROM [todo_items] WHERE [id]=?", (int(todo_id),)
+        )
+        d = json.loads(rows[0][0]) if rows and rows[0][0] else {}
+        d["ship_verify_mismatch"] = {k: result.get(k) for k in keys}
+        db.execute_update(
+            "UPDATE [todo_items] SET [detail_json]=? WHERE [id]=?",
+            (json.dumps(d, ensure_ascii=False), int(todo_id)),
+        )
+    except Exception as exc:
+        log.warning("[postship] 保存核验差异失败 todo_id=%s: %s", todo_id, exc)
+
 def resolve_viewer_is_buyer(item_id: str, account_id: Optional[int]) -> bool:
     """本账号在这笔交易里是不是买家（即「这是我购入的商品」）。
 

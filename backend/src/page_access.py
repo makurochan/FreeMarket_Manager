@@ -38,7 +38,6 @@ from .db_manage import archive_view
 # 与前端 constants/menu.js 一一对应（不含隐藏页 x9 / DFD：它们不受角色控制）
 PAGE_KEYS = frozenset({
     "dashboard",
-    "region-analysis",
     "inventory",
     "orders",
     "on-sale-items",
@@ -49,6 +48,8 @@ PAGE_KEYS = frozenset({
     "system/purchases",
     "system/purchase-settlement",
     "system/settlement",
+    "system/region-analysis",
+    "system/game-analysis",
     "system/transactions",
     "system/warehouses",
     "system/inbound-shipments",
@@ -239,6 +240,21 @@ TASK_FEATURES = {
     "todos.send_reaction": ("todos:message",),
     "todos.change_shipping": ("todos:ship",),
     "todos.ship_code": ("todos:ship",),
+    "todos.confirm_ship": ("todos:ship",),
+    "todos.revise_after_qr": ("todos:ship",),
+    "todos.change_method": ("todos:ship",),
+    "todos.submit_review": ("todos:review",),
+    "todos.buyer_receipt": ("todos:buyer_receipt",),
+    "notifications.sync": ("notifications:sync",),
+    "notifications.price_offer": ("notifications:price_offer", "todos:price_offer"),
+    "notifications.bundle": ("notifications:bundle",),
+    "notifications.comment_post": ("notifications:comment",),
+    "notifications.comment_delete": ("notifications:comment",),
+    "orders.send_message": ("orders:message",),
+    "orders.cancel_trade": ("orders:cancel_trade",),
+    "purchases.send_message": ("system/purchases:message",),
+    "on_sale.fetch_detail": ("on-sale-items:sync",),
+    "account.fetch_history": ("shop-accounts:sync",),
     "system.shipping_duration": ("system/config:shipping_duration",),
     "system.barcode_history": ("system/config:barcode",),
     "system.profile_hide": ("shop-accounts:edit",),
@@ -248,6 +264,10 @@ TASK_FEATURES = {
 TASK_PAYLOAD_FEATURES = {
     ("on_sale.revise", "relink_inventory_id"): ("on-sale-items:relink",),
 }
+
+
+# 改过路径的页面：旧 key → 新 key（角色里存的仍可能是旧 key，读取时换算，下次保存即落成新 key）
+_RENAMED_PAGES = {"region-analysis": "system/region-analysis"}
 
 
 def parse_pages(raw) -> List[str]:
@@ -263,6 +283,7 @@ def parse_pages(raw) -> List[str]:
     out: List[str] = []
     for k in data:
         k = str(k or "").strip()
+        k = _RENAMED_PAGES.get(k, k)
         if k in PAGE_KEYS and k not in out:
             out.append(k)
     return out

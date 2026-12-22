@@ -22,7 +22,7 @@ import {
   tasksApi,
   TASK_TYPES,
 } from '@/api/index.js'
-import { submitTask } from '@/utils/taskSubmit.js'
+import { submitTask, waitTask } from '@/utils/taskSubmit.js'
 import { useMercariAccountStore } from '@/stores/mercariAccount.js'
 import { useAuthStore } from '@/stores/auth.js'
 import { useViewModeStore } from '@/stores/viewMode.js'
@@ -363,20 +363,13 @@ export default defineComponent({
       if (!text) return
       replySending.value = true
       try {
-        await orderApi.sendMessage({
-          order_no: orderNo,
-          text,
-          data_user: form.value.data_user || '',
-        })
-        replyDraft.value = ''
-        ElMessage.success(t('orders.replySent'))
-        // 乐观追加自己发出的消息（缓存需待办再抓取才更新，先本地呈现）
-        orderMessages.value = [
-          ...orderMessages.value,
-          { id: null, from: null, text, text_zh: null, at: null, is_buyer: false, images: [] },
-        ]
-      } catch (e) {
-        if (!e?.response) ElMessage.error(e?.message || t('orders.replyFailed'))
+        // 后台开交易页发送；此刻还没发出去，所以不往对话里追加
+        const task = await submitTask(
+          TASK_TYPES.ORDERS_SEND_MESSAGE,
+          { order_no: orderNo, text, data_user: form.value.data_user || '' },
+          { t },
+        )
+        if (task) replyDraft.value = ''
       } finally {
         replySending.value = false
       }
@@ -2045,25 +2038,26 @@ export default defineComponent({
       }
       cancellingTrade.value = true
       try {
-        const r = await orderApi.cancelTrade(oid, { reason })
-        // 已提交但没读回「已取消」：如实提示（后端没确认就不收待办）
-        if (r?.warning) ElMessage.warning(r.warning)
-        else ElMessage.success(t('orders.cancelTradeDone'))
-        dialogVisible.value = false
-        load()
-      } catch {
-        // http 拦截器已弹出原因
+        const task = await submitTask(
+          TASK_TYPES.ORDERS_CANCEL_TRADE,
+          { order_id: oid, order_no: form.value.order_no || '', reason },
+          { t },
+        )
+        if (task) dialogVisible.value = false
       } finally {
         cancellingTrade.value = false
       }
     }
 
-    const mercariCancel = ref({ visible: false, oid: 0, reasons: [], reason: '', text: '' })
+    const mercariCancel = ref({ visible: false, oid: 0, orderNo: '', reasons: [], reason: '', text: '' })
     async function openMercariCancelDialog(oid) {
       cancellingTrade.value = true
       try {
+        const orderNo = form.value.order_no || ''
         const r = await orderApi.cancelReasons(oid)
-        mercariCancel.value = { visible: true, oid, reasons: r?.reasons || [], reason: '', text: '' }
+        // 读理由要等几十秒，期间弹窗可能已关或换了别的订单，不再弹出来
+        if (!dialogVisible.value || form.value.id !== oid) return
+        mercariCancel.value = { visible: true, oid, orderNo, reasons: r?.reasons || [], reason: '', text: '' }
       } catch {
         // http 拦截器已弹出原因
       } finally {
@@ -2085,14 +2079,15 @@ export default defineComponent({
       }
       cancellingTrade.value = true
       try {
-        const r = await orderApi.cancelTrade(m.oid, { reason: m.reason, reason_text: text })
-        if (r?.warning) ElMessage.warning(r.warning)
-        else ElMessage.success(t('orders.cancelRequestDone'))
-        m.visible = false
-        dialogVisible.value = false
-        load()
-      } catch {
-        // http 拦截器已弹出原因
+        const task = await submitTask(
+          TASK_TYPES.ORDERS_CANCEL_TRADE,
+          { order_id: m.oid, order_no: m.orderNo, reason: m.reason, reason_text: text },
+          { t },
+        )
+        if (task) {
+          m.visible = false
+          dialogVisible.value = false
+        }
       } finally {
         cancellingTrade.value = false
       }
@@ -2104,24 +2099,6 @@ export default defineComponent({
     // 人就站在弹窗前看结果。「重新匹配」只用库里已有的说明与图片暗码，不访问平台。
     const refetchingDetail = ref(false)
     let disposed = false
-    const TASK_POLL_MS = 2500
-    const TASK_WAIT_MAX_MS = 10 * 60 * 1000
-
-    /** 轮询到任务进入终态；页面卸载或超时返回 null（任务仍在后台继续，结果去 /#/tasks 看） */
-    async function waitTaskFinished(taskId) {
-      const deadline = Date.now() + TASK_WAIT_MAX_MS
-      while (!disposed && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, TASK_POLL_MS))
-        let task = null
-        try {
-          task = (await tasksApi.detail(taskId))?.data || null
-        } catch {
-          continue
-        }
-        if (task && ['success', 'failed', 'canceled'].includes(task.status)) return task
-      }
-      return null
-    }
 
     function taskResultData(task) {
       let res = task?.result
@@ -2146,7 +2123,7 @@ export default defineComponent({
       try {
         const task = await submitTask(TASK_TYPES.ORDERS_FETCH_ITEM_DETAIL, { order_no: ono }, { t })
         if (!task) return
-        const done = await waitTaskFinished(task.id)
+        const done = await waitTask(task.id, { isAlive: () => !disposed })
         if (!done) {
           if (!disposed) ElMessage.info(t('orders.refetchDetailStillRunning'))
           return

@@ -33,3 +33,27 @@ async def handle_refresh_one(task: Dict[str, Any]) -> Dict[str, Any]:
     payload = task.get("payload") or {}
     async with progress.bridge(task["id"], "sync"):
         return await refresh_purchase_detail_core(str(payload.get("item_id") or ""))
+
+
+async def handle_send_message(task: Dict[str, Any]) -> Dict[str, Any]:
+    """以买家身份给卖家发留言，发完顺带重抓取引详情（留言列表只认抓回来的那份）。"""
+    from ...use_web.purchases.units.purchases_message import (
+        PurchaseMessageBody,
+        send_purchase_message,
+    )
+    from ...use_web.purchases.units.purchases_sync import refresh_purchase_detail_core
+    from .todos import _close_todo_browser
+
+    payload = task.get("payload") or {}
+    item_id = str(payload.get("item_id") or "")
+    try:
+        result = await send_purchase_message(
+            item_id, PurchaseMessageBody(text=str(payload.get("text") or ""))
+        )
+    finally:
+        await _close_todo_browser(int(task.get("account_id") or 0))
+    try:
+        await refresh_purchase_detail_core(item_id)
+    except Exception as exc:  # noqa: BLE001 留言已发出，刷新失败只回报，免得被当成没发而重发
+        result = {**(result or {}), "refresh_error": str(getattr(exc, "detail", "") or exc)}
+    return result

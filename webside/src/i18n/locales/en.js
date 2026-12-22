@@ -98,6 +98,7 @@ export default {
     menu: {
       dashboard: "System Overview",
       regionAnalysis: "Region Analysis",
+      gameAnalysis: "Game Analysis",
       inventory: "Inventory",
       orders: "Orders",
       onSaleItems: "On Sale",

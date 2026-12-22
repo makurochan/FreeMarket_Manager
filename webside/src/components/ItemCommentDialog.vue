@@ -8,7 +8,7 @@
     destroy-on-close
     class="item-comment-dialog"
   >
-    <div v-loading="loading" :element-loading-text="t('dialogs.itemComment.loadingCapture')">
+    <div v-loading="loading" :element-loading-text="commentOverlay.state.label || t('dialogs.itemComment.loadingCapture')">
       <template v-if="item">
         <div class="item-card">
           <el-image
@@ -103,7 +103,7 @@
 
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="onVisibleChange(false)" :disabled="busy">{{ t('common.close') }}</el-button>
+        <el-button @click="onVisibleChange(false)">{{ t('common.close') }}</el-button>
         <el-button
           v-if="item"
           :loading="syncing"
@@ -123,7 +123,6 @@
         </el-button>
       </div>
     </template>
-    <SyncOverlay :state="commentOverlay.state" />
   </el-dialog>
 </template>
 
@@ -132,9 +131,9 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage } from '@/utils/notify'
 import { ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { notificationsApi } from '@/api'
+import { notificationsApi, TASK_TYPES } from '@/api'
+import { submitTask } from '@/utils/taskSubmit.js'
 import { useSyncOverlay } from '@/composables/useSyncOverlay'
-import SyncOverlay from '@/components/SyncOverlay.vue'
 
 const { t } = useI18n()
 const commentOverlay = useSyncOverlay()
@@ -146,7 +145,7 @@ const props = defineProps({
   accountId: { type: [Number, String], default: null },
 })
 
-const emit = defineEmits(['update:modelValue', 'posted'])
+const emit = defineEmits(['update:modelValue'])
 
 const visible = computed({
   get: () => props.modelValue,
@@ -162,7 +161,6 @@ const comments = ref([])
 const sellerId = ref(null)
 const replyText = ref('')
 
-const busy = computed(() => loading.value || syncing.value || posting.value)
 const canSubmit = computed(() => !!replyText.value.trim() && !posting.value)
 
 const itemId = computed(() => props.itemId || item.value?.id || '')
@@ -275,14 +273,11 @@ async function onDeleteComment(c) {
   }
   deletingId.value = c.id
   try {
-    const res = await notificationsApi.itemCommentDelete({
-      item_id: props.itemId, comment_id: String(c.id), message: c.message, account_id: props.accountId,
-    })
-    if (res?.item && Array.isArray(res?.comments)) applyResponse(res)
-    else comments.value = comments.value.filter((x) => x.id !== c.id)
-    ElMessage.success(t('dialogs.itemComment.deleted'))
-  } catch {
-    // http 拦截器已弹出原因
+    await submitTask(
+      TASK_TYPES.NOTIFICATIONS_COMMENT_DELETE,
+      { item_id: props.itemId, comment_id: String(c.id), message: c.message, account_id: props.accountId || null },
+      { t },
+    )
   } finally {
     deletingId.value = null
   }
@@ -295,8 +290,12 @@ function applyResponse(res) {
   sellerId.value = res.item?.seller_id || null
 }
 
+// 抓取不锁页面，途中可以关掉弹窗换一件再开：每次打开 / 抓取推进代次，过期的结果直接丢弃
+let syncSeq = 0
+
 async function runSync() {
   if (!props.itemId) return
+  const seq = ++syncSeq
   syncing.value = true
   loading.value = true
   // sync 会启动浏览器并保持开启,直到弹窗关闭/页面离开
@@ -313,12 +312,15 @@ async function runSync() {
           progress_job_id: jobId,
         }),
     })
-    applyResponse(res)
+    if (seq === syncSeq && props.modelValue) applyResponse(res)
   } catch (e) {
+    if (seq !== syncSeq || !props.modelValue) return
     ElMessage.error(e?.response?.data?.detail || e?.message || t('dialogs.itemComment.syncFailed'))
   } finally {
-    syncing.value = false
-    loading.value = false
+    if (seq === syncSeq) {
+      syncing.value = false
+      loading.value = false
+    }
   }
 }
 
@@ -327,35 +329,12 @@ async function onSubmit() {
   if (!msg) return
   posting.value = true
   try {
-    const res = await commentOverlay.run({
-      title: t('dialogs.itemComment.sendingComment'),
-      consoleTag: '[发送评论]',
-      pollFn: (jobId) => notificationsApi.getSyncProgress(jobId),
-      actionFn: (jobId) =>
-        notificationsApi.itemCommentPost({
-          item_id: props.itemId,
-          account_id: props.accountId || null,
-          message: msg,
-          progress_job_id: jobId,
-        }),
-    })
-    // 后端在发完后会重新抓一次评论列表来核对这条是否真的出现了：核对通过 verified=true；
-    // 列表里确实没有 → 后端直接抛错（走下面 catch）；刷新本身失败 → verified=false，
-    // 此时「发出去没有」是真的不知道，不能报成绿色成功。
-    if (res && res.verified === false) {
-      ElMessage.warning(res.verify_note || t('dialogs.itemComment.sendUnverified'))
-    } else {
-      ElMessage.success(t('dialogs.itemComment.sendSuccess'))
-    }
-    emit('posted', { item_id: props.itemId, message: msg })
-    replyText.value = ''
-    // 后端在同一浏览器会话内 reload 并重新抓取了 items/get,
-    // 把最新评论列表直接随响应返回,不必再次启动浏览器。
-    if (res?.item && Array.isArray(res?.comments)) {
-      applyResponse(res)
-    }
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.detail || e?.message || t('dialogs.itemComment.sendFailed'))
+    const task = await submitTask(
+      TASK_TYPES.NOTIFICATIONS_COMMENT_POST,
+      { item_id: props.itemId, account_id: props.accountId || null, message: msg },
+      { t },
+    )
+    if (task) onVisibleChange(false)
   } finally {
     posting.value = false
   }

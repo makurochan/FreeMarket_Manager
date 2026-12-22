@@ -3,9 +3,8 @@
 留言发送：打开 ``jp.mercari.com/item/{item_id}`` 页面，
 向「商品へのコメント」textarea 输入内容后点击「コメントを送信する」按钮。
 
-- 使用账号主 profile 持久化浏览器（``mercari_{id}``，经 MITM 代理）,不走串行队列
-- 发送完成后**不关闭**浏览器:由前端关闭弹窗或离开 /notifications 页面时
-  显式调用 ``/item-comment/close`` 才会关闭
+- 使用账号主 profile 持久化浏览器（``mercari_{id}``，经 MITM 代理）;自己不排队,由调用方（任务处理器）包进账号串行队列
+- 发送完成后这里**不关闭**浏览器:账号队列空闲后自动关
 """
 
 from __future__ import annotations
@@ -167,7 +166,7 @@ async def post_item_comment(
     account_id: Optional[int] = None,
     progress_job_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """打开 ``/item/{item_id}`` 输入并发送评论。**不使用队列**。
+    """打开 ``/item/{item_id}`` 输入并发送评论。调用方须已在账号串行队列内。
 
     发送完成后**不关闭**浏览器:用户可能在弹窗里继续发评论,浏览器需保持开启,
     直到前端弹窗关闭/页面卸载时显式调 ``/item-comment/close``。
@@ -253,8 +252,6 @@ async def post_item_comment(
                 iid, exc,
             )
         report("done", "评论已发送")
-        # 不关闭浏览器:用户可能继续在弹窗里多次发送评论。
-        # 关闭由前端 /item-comment/close 触发。
 
     # 「点到了按钮」不等于「评论发出去了」——煤炉可能因限流/违禁词/登录态失效/商品已关闭
     # 拒掉这次提交，页面上并不总有醒目提示。上面为了刷新列表**已经把最新评论抓回来了**，

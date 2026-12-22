@@ -143,3 +143,19 @@ async def handle_resume(task: Dict[str, Any]) -> Dict[str, Any]:
         res = await resume_on_sale_item(body)
     # resume_on_sale_item 返回 {"success": True, "data": {...}}，任务只存 data
     return res.get("data") if isinstance(res, dict) else res
+
+
+async def handle_fetch_detail(task: Dict[str, Any]) -> Dict[str, Any]:
+    """单件「同步数据 / 获取详情」。只存 ``sync`` 一段，原始接口响应不进任务结果。"""
+    from ...use_web.on_sale_items.units.on_sale_items_models import FetchOnSaleDetailRequest
+    from ...use_web.on_sale_items.units.on_sale_items_sync import fetch_on_sale_item_detail
+
+    payload = task.get("payload") or {}
+    aid = payload.get("account_id")
+    async with progress.bridge(task["id"], "sync") as jid:
+        res = await fetch_on_sale_item_detail(FetchOnSaleDetailRequest(
+            item_id=str(payload.get("item_id") or ""),
+            account_id=int(aid) if aid not in (None, "") else None,
+            progress_job_id=jid,
+        ))
+    return {"sync": (res.get("data") or {}).get("sync") or {}}

@@ -14,7 +14,8 @@ const routes = [
     children: [
       { path: '', redirect: '/dashboard' },
       { path: 'dashboard', name: 'Dashboard', component: () => import('@/views/Dashboard/index.vue'), meta: { title: '系统概览', icon: 'Odometer' } },
-      { path: 'region-analysis', name: 'RegionAnalysis', component: () => import('@/views/RegionAnalysis/index.vue'), meta: { title: '地区分析', icon: 'MapLocation' } },
+      // 旧路径（地区分析还是一级菜单时的）：留一条重定向，别让已存的书签 404
+      { path: 'region-analysis', redirect: '/system/region-analysis' },
       { path: 'inventory', name: 'Inventory', component: () => import('@/views/Inventory/index.vue'), meta: { title: '库存管理', icon: 'Goods' } },
       { path: 'orders', name: 'Orders', component: () => import('@/views/Orders/index.vue'), meta: { title: '订单管理', icon: 'Tickets' } },
       { path: 'on-sale-items', name: 'OnSaleItems', component: () => import('@/views/OnSaleItems/index.vue'), meta: { title: '在售商品', icon: 'ShoppingBag' } },
@@ -38,6 +39,8 @@ const routes = [
       { path: 'system/cost-expenses', name: 'CostExpenses', component: () => import('@/views/system/CostExpenses/index.vue'), meta: { title: '包材使用记录', icon: 'Wallet' } },
       { path: 'system/purchases', name: 'Purchases', component: () => import('@/views/system/Purchases/index.vue'), meta: { title: '购入商品', icon: 'ShoppingCart' } },
       { path: 'system/settlement', name: 'Settlement', component: () => import('@/views/system/Settlement/index.vue'), meta: { title: '出售结算', icon: 'Coin' } },
+      { path: 'system/region-analysis', name: 'RegionAnalysis', component: () => import('@/views/RegionAnalysis/index.vue'), meta: { title: '地区分析', icon: 'MapLocation' } },
+      { path: 'system/game-analysis', name: 'GameAnalysis', component: () => import('@/views/GameAnalysis/index.vue'), meta: { title: '游戏类型分析', icon: 'DataAnalysis' } },
       { path: 'system/purchase-settlement', name: 'PurchaseSettlement', component: () => import('@/views/system/PurchaseSettlement/index.vue'), meta: { title: '购入结算', icon: 'Wallet' } },
       { path: 'system/warehouses', name: 'Warehouses', component: () => import('@/views/system/Warehouses/index.vue'), meta: { title: '仓库管理', icon: 'OfficeBuilding' } },
       { path: 'system/categories', name: 'Categories', component: () => import('@/views/system/Categories/index.vue'), meta: { title: '游戏分类', icon: 'Collection' } },

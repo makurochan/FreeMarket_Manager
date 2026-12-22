@@ -1057,15 +1057,10 @@ export default defineComponent({
 
       syncingIds.value = new Set([...syncingIds.value, row.id])
       try {
-        const res = await mercariApi.syncOrders({ account_id: row.id })
-        const d = res.data || {}
-        ElMessage.success(
-          t('mercariAccounts.msgSyncResult', {
-            name: row.account_name,
-            inserted: d.inserted ?? 0,
-            updated: d.updated ?? 0,
-            total: d.total_item_count ?? d.total ?? 0,
-          })
+        await submitTask(
+          TASK_TYPES.ACCOUNT_FETCH_HISTORY,
+          { account_id: row.id, account_name: row.account_name || '' },
+          { t },
         )
       } finally {
         const next = new Set(syncingIds.value)

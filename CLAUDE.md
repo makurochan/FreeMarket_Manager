@@ -362,13 +362,16 @@ Key tables in `backend/src/db_manage/models/`:
   `accepted_at`（履历第一条 = 承运公司收件时刻）与 `item_kind`（日本郵便 履历上的种别）在查询时写入，旧行由循环里的
   `backfill_trace_fields` 从 `trace_json` 本地补（解析不出时刻记 0）。配送时效一律 = `delivered_at − accepted_at`，
   不用 `orders.shipped_at`（那是点发货通知的时刻，且约四成历史订单没有）。
-  **地区分析页**（`/#/region-analysis`，`use_web/region_analysis/`，`views/RegionAnalysis/`）围绕这张图：一个
-  `/summary` 接口返回地区指标（订单数 / 成交额 / 客单价 / 到手金额 / 平均送达，地图可切换着色）、配送时效（按方式的
-  平均 / 中位 / P90、天数分布、最慢 / 最快地区）、商品偏好（焦点地区的商品与商品类型，lift = 地区占比 ÷ 全国占比）、
-  月度趋势与较上一等长周期的增减。筛选复用订单页 `_build_list_filter`（平台 / 卖出账号 / 归属人，`status='done'` +
+  **地区分析页**（其他功能 → 出售 → 地区分析，`/#/system/region-analysis`；角色里存的旧 key 由 `page_access._RENAMED_PAGES` 换算，`use_web/region_analysis/`，`views/RegionAnalysis/`）围绕这张图：一个
+  `/summary` 接口返回地区指标（订单数 / 人口指数 / 成交额 / 客单价 / 到手金额 / 平均送达，地图可切换着色；人口指数 = 订单占比 ÷ 人口占比，
+  只有县级，人口在 `_population.py`）、配送时效（按方式的
+  平均 / 中位 / P90、天数分布、最慢 / 最快地区）、商品偏好（焦点地区的商品与商品类型，lift = 地区占比 ÷ 全国占比，件数太少不给；同名商品合成一行，因为盘库前后是两个 id）、
+  月度趋势与较上一等长周期的增减——**上期地区解析率不到 90% 时不比较**（`previous_totals` 为 null，更早的履历查不到，比出来是假增长）。筛选复用订单页 `_build_list_filter`（平台 / 卖出账号 / 归属人，`status='done'` +
   `purchase_time`）；按归属人时金额换成 `owner_amt_by_order` 的分账额、商品只算该归属人的明细行。地图点县 / 市区町村
   = 焦点（`DeliveryMap.vue` 的 `focus` 事件），焦点只收窄指标卡与下面几块，地图本身始终全量。逐单拉回来在 Python 里聚合。
-  地图组件与系统概览共用，`/dashboard` 接口组的页面权限因此也列了 `region-analysis`。
+  地图组件与系统概览共用，`/dashboard` 接口组的页面权限因此也列了 `system/region-analysis`。`DeliveryMap.vue` 按**分位分级**
+  着色（线性色标会被东京压扁），行带 `low: true`（样本不足，阈值在页面的 `MIN_SAMPLE`）涂灰不进排名；标注是透明散点 +
+  `hideOverlap`，缩放停下后重画才会补标注；东京 / 鹿儿岛 / 沖縄下钻时用 `PREF_BOUNDS` 只对准本土。
   局有住所后用国土地理院的住所检索（`geocode.py`，去掉 〒 再逐级截掉番地重试，县名对得上才收）补 `lat`/`lng`，
   同一条任务在查完履历后顺带补历史局；网络失败不记 `geocoded_at`、下轮再试，查不到记 `geocode_error` 不再试。
   地图上的局是**位置气泡**（大小 = 订单数）——邮局 / 营业所的派送管辖范围没有公开数据，不画辖区。
@@ -378,6 +381,9 @@ Key tables in `backend/src/db_manage/models/`:
   打包 `src/**/*.json`），启动时 `geo_store.seed_all()` 按内容 sha1 导入 / 更新，前端经 `/dashboard/geo-boundary/{key}` 读取。
   种子与名称表由 `backend/tools/build_delivery_geo.py` 生成（国土数値情報 N03 经 smartnews-smri/japan-topography 精简后再简化；
   沖縄本岛平移到日本海做插图），代码一一对应。
+- **游戏类型分析**（`/#/system/game-analysis`，`use_web/game_analysis/`，`views/GameAnalysis/`，无自有表）：「游戏」= 库存的游戏分类
+  （`inventory.category_id` → `categories`，0 = 未分类）。范围是未取消订单、按 `purchase_time`，金额取明细的 `ratio_price`，没分摊到明细的
+  余额归「未分类」，所以各游戏之和 == 系统概览的成交额（与只看 `done` 的地区分析口径不同）。
 - **transactions**: In/out stock movements with warehouse tracking
 - **cost_records**: 包材目录（页面 `/#/system/cost-records` 只维护 图 / 名称 / 单价 / 关联发货尺寸 `ship_sizes`）。
   **数量按无限计算**：`quantity` 列保留但不再扣减、不再校验，`_deduct_packaging_stock` / `_restore_packaging_stock`

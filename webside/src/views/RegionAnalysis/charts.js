@@ -13,6 +13,8 @@ import {
 } from '../Dashboard/chartTheme.js'
 
 const GRID = { top: 34, left: 8, right: 12, bottom: 4, containLabel: true }
+/** 计数轴：小地区只有一两单时不出现 0.5 这类刻度（取整后会显示成重复的数字） */
+const countAxis = () => valueAxis({ extra: { minInterval: 1 } })
 const LEGEND = {
   top: 0,
   right: 0,
@@ -47,7 +49,7 @@ export function buildMonthlyOption(months, labels) {
       },
     },
     xAxis: categoryAxis(months.map((m) => m.month)),
-    yAxis: valueAxis(),
+    yAxis: countAxis(),
     series: [
       {
         name: labels.orders,
@@ -67,7 +69,7 @@ export function buildRegionSeriesOption(months, series) {
     legend: { ...LEGEND, data: series.map((s) => s.name) },
     tooltip: { trigger: 'axis', ...tooltipStyle },
     xAxis: categoryAxis(months.map((m) => m.month), { boundaryGap: false }),
-    yAxis: valueAxis(),
+    yAxis: countAxis(),
     series: series.map((s, i) => ({
       name: s.name,
       type: 'line',
@@ -90,7 +92,7 @@ export function buildHistogramOption(buckets, bucketLabel, countLabel) {
       formatter: (p) => `${p[0].name}<br/>${row(countLabel, formatInt(p[0].value))}`,
     },
     xAxis: categoryAxis(buckets.map(bucketLabel)),
-    yAxis: valueAxis(),
+    yAxis: countAxis(),
     series: [
       {
         name: countLabel,
@@ -122,7 +124,7 @@ export function buildTypesOption(types, labels) {
         )
       },
     },
-    xAxis: valueAxis(),
+    xAxis: countAxis(),
     yAxis: {
       ...categoryAxis(rows.map((r) => r.label)),
       axisLabel: { color: INK.secondary, fontSize: 11, width: 120, overflow: 'truncate' },

@@ -14,6 +14,9 @@ from ._filters import Filters
 
 _TOP_ITEMS = 15
 _TOP_TYPES = 10
+# 件数不够时不给偏好度：全国或焦点地区只卖过一两件时，占比之比只是噪声
+_LIFT_MIN_QTY = 5
+_LIFT_MIN_FOCUS_QTY = 3
 
 
 def _lines(f: Filters, focus: bool) -> Dict[Tuple[int, int], Dict[str, Any]]:
@@ -59,8 +62,25 @@ def _type_names() -> Dict[str, str]:
     return {str(mid): str(name or "") for mid, name in rows or []}
 
 
-def _lift(share: float, nat_share: Optional[float]) -> Optional[float]:
-    return round(share / nat_share, 2) if nat_share else None
+def _merge_same_name(lines: Dict[Tuple[int, int], Dict[str, Any]]) -> Dict[Any, Dict[str, Any]]:
+    """同名商品合成一行：盘库前后（inventory_old / inventory）同一件商品是两个 id，不合并会各占一行。
+    编号 / 图片取件数最多的那个。"""
+    out: Dict[Any, Dict[str, Any]] = {}
+    for key, x in sorted(lines.items(), key=lambda kv: -kv[1]["qty"]):
+        cur = out.get(x["name"].strip() or key)
+        if cur is None:
+            out[x["name"].strip() or key] = dict(x)
+            continue
+        for k in ("qty", "amount", "orders"):
+            cur[k] += x[k]
+        cur["archived"] = cur["archived"] and x["archived"]
+    return out
+
+
+def _lift(qty: int, share: float, nat: Optional[Dict[str, Any]], nat_total: int) -> Optional[float]:
+    if qty < _LIFT_MIN_FOCUS_QTY or not nat or nat["qty"] < _LIFT_MIN_QTY or not nat_total:
+        return None
+    return round(share / (nat["qty"] / nat_total), 2)
 
 
 def build_products(f: Filters) -> Dict[str, Any]:
@@ -70,12 +90,12 @@ def build_products(f: Filters) -> Dict[str, Any]:
     n_total = sum(x["qty"] for x in nation.values()) or 0
 
     items: List[Dict[str, Any]] = []
-    for key, x in sorted(focus.items(), key=lambda kv: (-kv[1]["qty"], -kv[1]["amount"]))[:_TOP_ITEMS]:
+    f_items, n_items = _merge_same_name(focus), _merge_same_name(nation)
+    for key, x in sorted(f_items.items(), key=lambda kv: (-kv[1]["qty"], -kv[1]["amount"]))[:_TOP_ITEMS]:
         share = x["qty"] / f_total if f_total else 0.0
-        nat = nation.get(key)
-        nat_share = (nat["qty"] / n_total) if (nat and n_total) else None
         items.append({**{k: v for k, v in x.items() if k != "product_type_id"},
-                      "share": round(share, 4), "lift": _lift(share, nat_share) if f.has_focus else None})
+                      "share": round(share, 4),
+                      "lift": _lift(x["qty"], share, n_items.get(key), n_total) if f.has_focus else None})
 
     names = _type_names()
 
@@ -92,9 +112,7 @@ def build_products(f: Filters) -> Dict[str, Any]:
     types = []
     for tid, a in sorted(f_types.items(), key=lambda kv: -kv[1]["qty"])[:_TOP_TYPES]:
         share = a["qty"] / f_total if f_total else 0.0
-        nat = n_types.get(tid)
-        nat_share = (nat["qty"] / n_total) if (nat and n_total) else None
         types.append({"product_type_id": tid or None, "name": names.get(tid, ""), "qty": a["qty"],
                       "amount": a["amount"], "share": round(share, 4),
-                      "lift": _lift(share, nat_share) if f.has_focus else None})
+                      "lift": _lift(a["qty"], share, n_types.get(tid), n_total) if f.has_focus else None})
     return {"items": items, "types": types, "total_qty": f_total}

@@ -22,13 +22,21 @@ import {
 const RANGE_PRESETS = [30, 90, 180, 365, 0]
 
 /** 地图着色指标：key = 后端地区行上的字段 */
-const METRICS = ['orders', 'amount', 'avg_price', 'net_income', 'avg_days']
+const METRICS = ['orders', 'pop_index', 'amount', 'avg_price', 'net_income', 'avg_days']
 const METRIC_LABEL = {
   orders: 'map.orders',
+  pop_index: 'map.popIndex',
   amount: 'map.amount',
   avg_price: 'map.avgPrice',
   net_income: 'map.netIncome',
   avg_days: 'map.avgDays',
+}
+
+/** 比值类指标的最低样本数：低于它时一两单就能左右数值，地图上涂灰、不进排名 */
+const MIN_SAMPLE = {
+  pop_index: (r) => r.orders >= 5,
+  avg_price: (r) => r.orders >= 3,
+  avg_days: (r) => r.days_n >= 3,
 }
 
 export default defineComponent({
@@ -134,9 +142,12 @@ export default defineComponent({
     const dayText = (v) => (v == null ? '—' : tr('days', { n: Number(v).toFixed(2) }))
     const pct = (v) => `${(Number(v || 0) * 100).toFixed(1)}%`
     const liftText = (v) => (v == null ? '—' : `×${Number(v).toFixed(2)}`)
+    /** 人口只有县级数据：下钻到某县后人口指数退回按订单数着色 */
+    const shownMetric = computed(() => (metric.value === 'pop_index' && focus.value.prefecture ? 'orders' : metric.value))
     const metricFormat = computed(() => {
-      if (metric.value === 'avg_days') return (v) => (v == null ? '—' : Number(v).toFixed(2))
-      if (metric.value === 'orders') return formatInt
+      if (shownMetric.value === 'avg_days') return (v) => (v == null ? '—' : Number(v).toFixed(2))
+      if (shownMetric.value === 'pop_index') return (v) => (v == null ? '—' : `×${Number(v).toFixed(2)}`)
+      if (shownMetric.value === 'orders') return formatInt
       return money
     })
 
@@ -193,20 +204,40 @@ export default defineComponent({
     const mapGeo = computed(() => {
       const d = data.value
       if (!d) return null
-      const k = metric.value
-      const withVal = (x) => ({ ...x, count: x[k] ?? null })
-      const byVal = (a, b) => (b.count ?? -Infinity) - (a.count ?? -Infinity)
+      const k = shownMetric.value
+      const enough = MIN_SAMPLE[k] || (() => true)
+      const total = d.regions.prefectures.reduce((s, x) => s + x.orders, 0) || 1
+      const withVal = (x) => {
+        const low = !enough(x)
+        const share = x.orders / total
+        return {
+          ...x,
+          share,
+          low,
+          count: low ? null : x[k] ?? null,
+          sub: k === 'orders' ? pct(share) : tr('map.nOrders', { n: formatInt(x.orders) }),
+        }
+      }
       return {
         prefectures: d.regions.prefectures.map(withVal),
-        municipalities: d.regions.municipalities.map(withVal).sort(byVal),
+        municipalities: d.regions.municipalities.map(withVal),
         office_points: d.office_points.map((o) => ({ ...o, count: o.orders })),
-        top_offices: d.office_points
-          .map((o) => ({ office: o.name, prefecture: o.prefecture, count: o[k] ?? null }))
-          .filter((o) => o.count != null)
-          .sort(byVal)
-          .slice(0, 10),
       }
     })
+
+    /** 地图悬停：不管当前按哪个指标着色，都把该地区的全部指标列出来 */
+    const mapDetailRows = (r) => [
+      [tr('map.orders'), `${formatInt(r.orders)} (${pct(r.share)})`],
+      ...(r.pop_index == null ? [] : [[tr('map.popIndex'), `×${r.pop_index.toFixed(2)}`]]),
+      [tr('map.amount'), money(r.amount)],
+      [tr('map.avgPrice'), money(r.avg_price)],
+      [tr('map.netIncome'), money(r.net_income)],
+      [tr('map.avgDays'), dayText(r.avg_days)],
+      ...(r.low ? [[tr('map.lowSample'), '']] : []),
+    ]
+
+    /** 上一周期的派送地区解析得够全、可以拿来比较（否则后端不给 previous_totals） */
+    const comparable = computed(() => !!data.value?.previous_totals)
 
     // ── 图表 ────────────────────────────────────────────────────────────────
     const delivery = computed(() => data.value?.delivery || { methods: [], histogram: [], slowest: [], fastest: [] })
@@ -258,7 +289,7 @@ export default defineComponent({
       loading, loaded, data, owners, accountOptions,
       load, selectRange, onCustomRange, onFocus, clearMunicipality, onPlatformChange,
       money, dayText, pct, liftText, formatInt, metricFormat,
-      focusLabel, coverageText, kpiCards, mapGeo,
+      focusLabel, coverageText, kpiCards, mapGeo, mapDetailRows, shownMetric, comparable,
       delivery, products, trend,
       histogramOption, typesOption, monthlyOption, regionSeriesOption, chartHeight, thumb,
     }

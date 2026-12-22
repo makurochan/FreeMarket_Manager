@@ -2,7 +2,7 @@
 """
 降价请求(値下げ依頼)同意 / 拒绝 = 在 desired_price 页点击「売る」/「売らない」按钮。
 
-- 使用账号主 profile 持久化浏览器(mercari_{id}, 经 MITM 代理),不走串行队列
+- 使用账号主 profile 持久化浏览器(mercari_{id}, 经 MITM 代理);自己不排队,由调用方(任务处理器)包进账号串行队列
 - 进入 /item/{item_id}/desired_price 后:
     accept -> 按 data-location='offer_list:desired_price:accept_button' 点击「売る」
     reject -> 按 data-location='offer_list:desired_price:reject_button' 点击「売らない」
