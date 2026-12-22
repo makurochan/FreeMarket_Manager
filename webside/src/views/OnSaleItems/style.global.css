@@ -1,0 +1,150 @@
+/* 标红行商品ID单元格内的警告图标（鼠标悬停时弹出 tooltip 说明原因），与库存管理页一致 */
+.on-sale-alert-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: help;
+}
+.on-sale-alert-icon {
+  color: #ff6b6b;
+  font-size: 16px;
+  vertical-align: middle;
+}
+
+/* 标红行说明 tooltip（teleport 到 body，必须无 scoped）：与项目深蓝暗色主题保持一致 */
+.el-popper.is-dark.on-sale-alert-tooltip-popper {
+  background: #18233a !important;
+  border: 1px solid #3a1f24 !important;
+  color: #e6e8ef !important;
+  padding: 10px 12px !important;
+  max-width: 320px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.el-popper.is-dark.on-sale-alert-tooltip-popper .el-popper__arrow::before {
+  background: #18233a !important;
+  border-color: #3a1f24 !important;
+}
+.on-sale-alert-tooltip-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: #ff8a92;
+  font-size: 13px;
+}
+.on-sale-alert-tooltip-list {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.6;
+  color: #e6e8ef;
+  font-size: 12.5px;
+}
+.on-sale-alert-tooltip-list li {
+  list-style: disc;
+}
+.on-sale-alert-tooltip-list li::marker {
+  color: #ff8a92;
+}
+
+/* 修改在售商品弹窗（append-to-body，已脱离 scoped）：标题/价格等输入框撑满，与商品说明同宽 */
+.on-sale-revise-form .el-input,
+.on-sale-revise-form .el-input-number,
+.on-sale-revise-form .el-select {
+  width: 100%;
+}
+
+/* 弹窗外框跟详情弹窗一套口径：宽度随视口伸缩（1080p 到 4K），高度封顶 + 内部滚动。
+   这里必须写在 global——自定义 class 落在 ElDialog 自己渲染的元素上，没有 scoped 属性。
+   且必须是**同元素**选择器：class 经 $attrs 落在 ElDialogContent 的根节点上，
+   那个根节点本身就是 .el-dialog。写成后代 `.on-sale-revise-dialog .el-dialog` 匹配不到任何东西，
+   这一整块（宽度 / 限高 / 内部滚动）此前是完全没生效的。 */
+.on-sale-revise-dialog.el-dialog {
+  width: clamp(560px, 44vw, 820px) !important;
+  max-width: 94vw;
+  margin: calc(7 * var(--app-vh)) auto !important;
+  max-height: calc(86 * var(--app-vh));
+  display: flex;
+  flex-direction: column;
+  /* 与页面卡片同为 8px（默认 --el-border-radius-base 是 4px，太直） */
+  --el-dialog-border-radius: 8px;
+}
+/* 本页其余弹窗（库存详情 / 批量修改）同样对齐卡片圆角 */
+.on-sale-inventory-detail-dialog.el-dialog,
+.on-sale-batch-price-dialog.el-dialog {
+  --el-dialog-border-radius: 8px;
+}
+.on-sale-revise-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+/* 标签移到输入框上方（原来是 110px 左标签，右边被挤得很窄），小号弱化处理 */
+.on-sale-revise-dialog .el-form-item {
+  margin-bottom: 16px;
+}
+.on-sale-revise-dialog .el-form-item__label {
+  padding-bottom: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: #8a93a6;
+}
+
+/* 价格用 el-input-number，默认文字居中；改为居左显示（修改弹窗 + 批量改价弹窗） */
+.on-sale-revise-form .el-input-number .el-input__inner,
+.on-sale-batch-form .el-input-number .el-input__inner {
+  text-align: left;
+}
+
+/* 批量改价「点击行选择」模式（参考库存组合商品选择） */
+.batch-pick-count {
+  font-size: 13px;
+  color: #67C23A;
+  font-weight: 600;
+  margin-right: 4px;
+}
+/* 选择模式下：选中行整行浅绿色覆盖（含固定列） */
+.el-table tr.batch-pick-row-selected > td.el-table__cell {
+  background-color: rgba(103, 194, 58, 0.2) !important;
+  cursor: pointer;
+}
+.el-table tr.batch-pick-row-selected:hover > td.el-table__cell,
+.el-table tr.batch-pick-row-selected.hover-row > td.el-table__cell {
+  background-color: rgba(103, 194, 58, 0.32) !important;
+}
+/* 拍卖等不可选行：禁用指针、降低不透明度 */
+.el-table tbody tr.batch-pick-row-disabled {
+  cursor: not-allowed !important;
+  opacity: 0.55;
+}
+/* 选择模式下，整张表行的鼠标指针变为可点击 */
+.batch-pick-mode-active .el-table tbody tr {
+  cursor: pointer;
+}
+
+/* ===== 在售商品详情弹窗外框 =====
+   弹窗一律 teleport 到 <body>（main.js 把 append-to-body 默认改成了 true），
+   scoped 的 `:deep(.x.el-dialog)` 编译成 `[data-v-xxx] .x.el-dialog`，要求祖先带作用域属性，
+   挂到 body 后永远匹配不到，所以外框规则只能写在全局样式里。 */
+/* ===== 在售商品详情弹窗 ===== */
+/* 宽度跟着视口走：1080p(可能带 125/150% 缩放) 到 4K 都不留大片空白、也不会挤爆。
+   clamp 下限保证左右分栏塞得下，上限保证 4K 上正文不会宽到读不动。 */
+/* 注意是**同一个元素**，不能写成后代选择器：`<el-dialog class="…">` 的 class 通过 $attrs
+   落在 ElDialogContent 的根节点上，而那个根节点本身就是 .el-dialog。 */
+.on-sale-detail-dialog.el-dialog {
+  width: clamp(880px, 62vw, 1360px) !important;
+  max-width: 94vw;
+  /* 与页面卡片同为 8px（默认 --el-border-radius-base 是 4px，太直） */
+  --el-dialog-border-radius: 8px;
+  /* 高度封顶 + body 内部滚动：1080p 竖向只有 ~900px 可用，整窗滚动会把底部按钮顶出屏幕 */
+  margin: calc(6 * var(--app-vh)) auto !important;
+  max-height: calc(88 * var(--app-vh));
+  display: flex;
+  flex-direction: column;
+}
+/* 无标题栏：show-close=false 之后表头里已经没有 × 了，整块拿掉不再占高度 */
+.on-sale-detail-dialog .el-dialog__header {
+  display: none;
+}
+.on-sale-detail-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
