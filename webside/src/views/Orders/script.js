@@ -27,6 +27,7 @@ import { useMercariAccountStore } from '@/stores/mercariAccount.js'
 import { useAuthStore } from '@/stores/auth.js'
 import { useViewModeStore } from '@/stores/viewMode.js'
 import { useCardWindow } from '@/composables/useCardWindow.js'
+import { useBarcodeScanner } from '@/composables/useBarcodeScanner.js'
 import {
   useInventoryListApiFilters,
   warehouseCascaderProps,
@@ -1100,6 +1101,13 @@ export default defineComponent({
       load({ fromStart: true })
       loadStats()
     }
+
+    // 扫码枪：焦点不在输入框时扫到的码直接作为关键词搜索（ゆうパケットポスト二维码由后端换成発送確認符号）。
+    // 间隔放宽：二维码长，扫码枪分段发；这一页焦点不在输入框时没有别的键盘输入要区分。
+    useBarcodeScanner((code) => {
+      filters.value.keyword = code
+      onFilterChange()
+    }, { maxGapMs: 300, idleSubmitMs: 500 })
 
     async function resetFilters() {
       filters.value = { keyword: '', status: '', owner_user_id: defaultOwnerUserId(), platform: '', seller_id: '' }

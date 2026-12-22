@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
 """订单聚合/筛选查询：金额汇总 / 包材费用 / owner 分账 / 列表过滤"""
 
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..order_outbound_line import LINE_BOUND_SQL
+
+# 扫码枪扫ゆうパケットポスト二维码得到的原文（PYP:01/<材料码>;）。発送確認符号 = 材料码末 6 位
+# （同 get_order_info.apply_ship_qr_to_order），搜索时换成它去匹配。长度不卡死：扫码枪偶有漏字符。
+_SHIP_QR_KEYWORD_RE = re.compile(r"^PYP:\d{2}/([0-9A-Za-z]{6,});?$", re.IGNORECASE)
 
 
 class _AggregateMixin:
@@ -46,16 +51,26 @@ class _AggregateMixin:
         else:
             time_col = "COALESCE(o.order_updated_at, o.purchase_time, o.order_date)"
         params: List[Any] = []
-        if keyword:
+        qr_match = _SHIP_QR_KEYWORD_RE.match((keyword or "").strip())
+        if qr_match:
+            # 末尾漏字符时末 6 位会错位，另按订单存的扫码原文前缀兜底
+            material = qr_match.group(1).upper()
+            base_sql += (
+                " AND (UPPER(IFNULL(o.ship_confirm_code, '')) = ? "
+                "OR UPPER(IFNULL(o.ship_qr_text, '')) LIKE ?)"
+            )
+            params += [material[-6:], f"PYP:%/{material}%"]
+        elif keyword:
             base_sql += (
                 " AND (o.order_no LIKE ? OR o.customer_name LIKE ? "
                 "OR IFNULL(o.buyer_name, '') LIKE ? "
                 "OR IFNULL(o.data_user, '') LIKE ? "
                 "OR IFNULL(o.remark, '') LIKE ? "
-                "OR IFNULL(o.description, '') LIKE ?)"
+                "OR IFNULL(o.description, '') LIKE ? "
+                "OR IFNULL(o.ship_confirm_code, '') LIKE ?)"
             )
             kw = f"%{keyword}%"
-            params += [kw, kw, kw, kw, kw, kw]
+            params += [kw, kw, kw, kw, kw, kw, kw]
         if status:
             base_sql += " AND o.status = ?"
             params.append(status)

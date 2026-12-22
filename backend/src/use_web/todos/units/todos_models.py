@@ -68,9 +68,12 @@ class ShippingQrPhotoRequest(PydanticModel):
 
     提交后后端先用 zxingcpp 验一遍能否读出二维码，通过才落盘入队；
     之后喂图给煤炉扫描器、抓发货信息都在后台任务里做，页面不必等待。
+    扫码枪扫的则直接传 ``qr_text``，不传照片（见 ``qr_photo.validate_and_store``）。
     """
 
-    photo: str = Field(..., min_length=1)
+    photo: str = ""
+    #: 扫码枪读到的二维码原文（``PYP:01/…;``）；有它就不用照片
+    qr_text: Optional[str] = Field(default=None, max_length=200)
     #: 所选商品尺寸（ゆうパケットポスト / ゆうパケットポストmini）。
     #: 传了就由任务在后台完成「选尺寸 → 完了する → 进扫描页」，前台不再阻塞等待。
     class_text: Optional[str] = Field(default=None, max_length=120)
@@ -171,7 +174,9 @@ class YahooShipQrRequest(PydanticModel):
     # 只接受 ゆうパケットポスト / ゆうパケットポストmini，端点会校验
     size: str = Field(..., min_length=1, max_length=60)
     # 専用箱 / 発送用シール / 専用封筒 上二维码的照片（data URL）
-    photo: str = Field(..., min_length=1)
+    photo: str = ""
+    # 扫码枪读到的二维码原文（``PYP:01/…;``）；有它就不用照片
+    qr_text: Optional[str] = Field(default=None, max_length=200)
     # 虚拟发货：平台侧照常发行配送コード + 発送通知，本地转「虚拟发货」等实物投函。
     # 投函型本来就只有这两个尺寸，端点仍会再校验一次。
     virtual: bool = False

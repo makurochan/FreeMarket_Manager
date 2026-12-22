@@ -1,7 +1,7 @@
 import { defineComponent, watch, ref, computed, nextTick, onBeforeUnmount, onMounted, reactive } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '@/utils/notify'
-import { Download, Loading, WarningFilled, Check, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
+import { Loading, WarningFilled, Check, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { onSaleItemApi, shopAccountApi, inventoryApi, authApi, configApi, TASK_TYPES } from '@/api/index.js'
 import { submitTask, submitTasks } from '@/utils/taskSubmit.js'
@@ -765,8 +765,6 @@ export default defineComponent({
 
     /** 批量改价：开启后点击商品行选中（无前置勾选框），选中后弹出表单输入价格逐个改价 */
     const batchMode = ref(false)
-    /** 批量修改一次最多可选中的商品数 */
-    const BATCH_MAX = 10
     /** 已选中的商品 item_id 集合（trim 后） */
     const batchSelectedIds = ref(new Set())
     const batchPriceDialogVisible = ref(false)
@@ -800,10 +798,6 @@ export default defineComponent({
       }
       if (!batchSelectable(row)) {
         ElMessage.warning(t('onSaleItems.batchAuctionCannotSelect'))
-        return
-      }
-      if (next.size >= BATCH_MAX) {
-        ElMessage.warning(t('onSaleItems.batchMaxReached', { max: BATCH_MAX }))
         return
       }
       next.add(iid)
@@ -1471,7 +1465,6 @@ export default defineComponent({
       reactive,
       ElMessage,
       ElMessageBox,
-      Download,
       Loading,
       WarningFilled,
       useI18n,

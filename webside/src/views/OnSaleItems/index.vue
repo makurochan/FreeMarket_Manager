@@ -91,7 +91,7 @@
         <div class="search-actions">
           <!-- 以下两项已改为提交任务队列：提交即返回，不再受全局同步锁阻挡 -->
           <template v-if="!batchMode">
-            <el-button v-if="$can('on-sale-items:sync')" type="primary" :icon="Download" :loading="syncLoading" @click="runSync">
+            <el-button v-if="$can('on-sale-items:sync')" type="primary" :loading="syncLoading" @click="runSync">
               {{ t('onSaleItems.syncFromMercari') }}
             </el-button>
             <el-button

@@ -9,6 +9,7 @@ import { useMercariAccountStore } from '@/stores/mercariAccount.js'
 import { useViewModeStore } from '@/stores/viewMode.js'
 import { useAuthStore } from '@/stores/auth.js'
 import { useCardWindow } from '@/composables/useCardWindow.js'
+import { useBarcodeScanner } from '@/composables/useBarcodeScanner.js'
 import { useSyncOverlay } from '@/composables/useSyncOverlay'
 import SyncOverlay from '@/components/SyncOverlay.vue'
 import DesiredPriceDialog from '@/components/DesiredPriceDialog.vue'
@@ -566,7 +567,7 @@ export default defineComponent({
         )
       }
       if (!yahooForm.item_name.trim() || !yahooForm.size) return false
-      if (isYahooPostBoxSize.value) return !!qrShot.value
+      if (isYahooPostBoxSize.value) return !!(qrShot.value || scannedQrFor(yahooForm.size))
       return (
         !!yahooForm.location &&
         !yahooLocationCards.value.some((c) => c.name === yahooForm.location && c.disabled)
@@ -2613,6 +2614,7 @@ export default defineComponent({
           item_name: yahooForm.item_name.trim(),
           size: yahooForm.size,
           photo: qrShot.value,
+          qr_text: scannedQrFor(yahooForm.size) || null,
           virtual: shipFlowVirtual.value,
           client_token: newClientToken(),
         })
@@ -2727,6 +2729,11 @@ export default defineComponent({
     async function proceedAfterYahooSize() {
       if (!isYahooPostBoxSize.value) {
         shippingStep.value = 'ylocation'
+        return
+      }
+      // 扫码枪已经扫过这个尺寸的码：不用拍照，直接入队
+      if (scannedQrFor(yahooForm.size)) {
+        await submitYahooShipQr()
         return
       }
       shippingStep.value = 'yqr'
@@ -2857,6 +2864,11 @@ export default defineComponent({
           class_text: classText,
           facility: null,
           method_category: shipFlowMethodCategory.value || null,
+        }
+        // 扫码枪已经扫过这个尺寸的码：不用拍照，直接入队
+        if (scannedQrFor(classText)) {
+          await submitQrShot()
+          return
         }
         // 就在同一个向导里翻到拍照页，不关闭再开一个弹窗
         startQrScanMirror(currentRow.value.id)
@@ -2994,12 +3006,14 @@ export default defineComponent({
     /** 提交照片：后端校验二维码可读 → 入队 → 弹窗关闭，页面立即可用 */
     async function submitQrShot() {
       const id = currentRow.value?.id
-      if (!id || !qrShot.value || qrSubmitting.value) return
+      const sel = qrPendingSelection.value || {}
+      const scanned = scannedQrFor(sel.class_text)
+      if (!id || !(qrShot.value || scanned) || qrSubmitting.value) return
       qrSubmitting.value = true
       try {
-        const sel = qrPendingSelection.value || {}
         await todosApi.scanQrPhoto(id, {
           photo: qrShot.value,
+          qr_text: scanned || null,
           class_text: sel.class_text || null,
           facility: sel.facility || null,
           method_category: sel.method_category || null,
@@ -3038,7 +3052,87 @@ export default defineComponent({
       stopQrCamera()
       qrShot.value = ''
       qrPendingSelection.value = null
+      scannedShipQr.value = null
     }
+
+    // ─── 扫码枪发货：在详情弹窗里直接扫专用封筒 / 发送用贴纸上的二维码，不再拍照 ───
+    // 码里材料码第 7 位就是尺寸（与后端 qr_photo._POST_QR_SIZE_BY_TYPE 同一张表）：
+    // C = 专用封筒 → mini，包材只关联一种时直接入队；B = 发送用贴纸 → 先选包材，选完入队。
+    // 専用箱还没有样本，其他字母不认，交给人走「发货」手动选。
+    const POST_QR_RE = /^PYP:(\d{2})\/([0-9A-Za-z]{30});?$/
+    const POST_QR_SIZE_BY_TYPE = { B: 'ゆうパケットポスト', C: 'ゆうパケットポストmini' }
+    /** 扫码枪扫到的码：{ text, size }；只在向导选定的正是这个尺寸时才代替照片 */
+    const scannedShipQr = ref(null)
+    function scannedQrFor(size) {
+      const s = scannedShipQr.value
+      return s && size && s.size === size ? s.text : ''
+    }
+    // 与详情里「发货」按钮出现的条件一致：能手动发货的时候才接扫码
+    const canScannerShip = computed(
+      () =>
+        detailDialogVisible.value &&
+        !detailLoading.value &&
+        isWaitShipping.value &&
+        hasInventoryMatch.value &&
+        authStore.can('todos:ship') &&
+        !isShipQrActive.value &&
+        !isPackedDetail.value &&
+        !isVirtualShipped.value &&
+        !detail.post_ship_ready &&
+        !(detail.okihasso_shipping_rows || []).length,
+    )
+
+    async function onScannerShip(code) {
+      if (!canScannerShip.value || qrSubmitting.value || yahooShipLoading.value) return
+      const m = POST_QR_RE.exec(String(code || '').trim())
+      if (!m) {
+        ElMessage.warning(t('todos.scanShipNotPostQr'))
+        return
+      }
+      const size = POST_QR_SIZE_BY_TYPE[m[2][6].toUpperCase()]
+      if (!size) {
+        ElMessage.warning(t('todos.scanShipUnknownType'))
+        return
+      }
+      const text = `PYP:${m[1]}/${m[2]};`
+      resetQrScanState()
+      if (isYahoo.value) {
+        // 投函型只走 App API，配送会社只能是日本郵便（同虚拟发货）
+        openShipFlow({ target: 'yahoo', withPackaging: true, carrier: 'JAPAN_POST' })
+        if (!yahooAppSizeOptions.value.includes(size)) {
+          shippingDialogVisible.value = false
+          ElMessage.warning(t('todos.scanShipSizeUnavailable', { size }))
+          return
+        }
+        scannedShipQr.value = { text, size }
+        yahooForm.size = size
+        yahooForm.location = ''
+        // 品名为空（组合购买）：停在尺寸页让人补上品名，再点尺寸卡片照常往下走
+        if (!yahooForm.item_name.trim()) {
+          ElMessage.warning(t('todos.yahoo.shipFormIncomplete'))
+          return
+        }
+        ElMessage.success(t('todos.scanShipDetected', { size }))
+        await proceedAfterSize(proceedAfterYahooSize)
+        return
+      }
+      // 煤炉：交易是らくらく的话，ポスト系要先换成ゆうゆう（同「修改」→ 邮局）
+      const methodCategory =
+        String(detail.shipping_method_name || '').trim() === 'らくらくメルカリ便' ? 'post' : ''
+      openShipFlow({ target: 'mercari', withPackaging: true, methodCategory })
+      const idx = shippingOptions.value.findIndex((o) => o.name === size)
+      if (idx < 0) {
+        shippingDialogVisible.value = false
+        ElMessage.warning(t('todos.scanShipSizeUnavailable', { size }))
+        return
+      }
+      scannedShipQr.value = { text, size }
+      shippingPickedIdx.value = idx
+      ElMessage.success(t('todos.scanShipDetected', { size }))
+      await proceedAfterSize(onShippingSizeNext)
+    }
+    // 二维码 38 个字符、大写字母都带 Shift，扫码枪会分段发：间隔放宽（同订单页）
+    useBarcodeScanner(onScannerShip, { maxGapMs: 300, idleSubmitMs: 500 })
 
     // ─── 发货二次确认（読み取り成功後の発送確認符号 / 追跡番号 → 用户确认 → 発送通知） ───
     const shipConfirmVisible = ref(false)

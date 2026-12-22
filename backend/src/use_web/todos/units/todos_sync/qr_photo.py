@@ -24,6 +24,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 from typing import Any, Dict, Iterable, List, Optional
 
 from ..todos_models import ShippingQrPhotoRequest
@@ -89,6 +90,36 @@ def encode_qr_data_url(text: str, *, scale: int = 8) -> str:
     buf = io.BytesIO()
     Image.fromarray(arr).convert("L").save(buf, format="PNG")
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+#: 扫码枪读到的ゆうパケットポスト系二维码。结尾的 ``;`` 扫码枪可能不发，允许缺省（补回去再用）
+_SCANNED_QR_RE = re.compile(r"^PYP:(\d{2})/([0-9A-Za-z]{30});?$")
+
+#: 材料码第 7 位（年月之后那一位）→ 尺寸。按库里已发货记录核对过：B 全是 ゆうパケットポスト
+#: （発送用シール），C 全是 ゆうパケットポストmini（専用封筒）。専用箱还没有样本，其他字母不认。
+#: 前端 ``Todos/script.js`` 的 POST_QR_SIZE_BY_TYPE 是同一张表。
+_POST_QR_SIZE_BY_TYPE = {"B": "ゆうパケットポスト", "C": "ゆうパケットポストmini"}
+
+
+def normalize_scanned_qr(raw: str, class_text: str = "") -> str:
+    """扫码枪原文 → 规范原文 ``PYP:NN/<材料码>;``（即二维码的真实内容）。
+
+    能从码认出尺寸、又与所选尺寸不符时拒绝：封筒的码配上 ゆうパケットポスト 的尺寸，
+    运费就按错的那档发行了。
+    """
+    m = _SCANNED_QR_RE.match((raw or "").strip())
+    if not m:
+        raise HTTPException(
+            status_code=400,
+            detail="扫到的不是 ゆうパケットポスト 系的发货二维码（应为 PYP:01/…;），请切换到英文输入法后重扫",
+        )
+    size = _POST_QR_SIZE_BY_TYPE.get(m.group(2)[6].upper(), "")
+    want = (class_text or "").strip()
+    if size and want and size != want:
+        raise HTTPException(
+            status_code=400, detail=f"扫到的是「{size}」的码，与所选尺寸「{want}」不符"
+        )
+    return f"PYP:{m.group(1)}/{m.group(2)};"
 
 
 def save_photo(data_url: str) -> str:
@@ -367,8 +398,19 @@ def finalize_absent_shipping_rows(
     return n
 
 
-def validate_and_store(photo: str) -> Dict[str, Any]:
-    """校验照片里有可读二维码并落盘。校验不过直接抛 400 让用户重拍。"""
+def validate_and_store(photo: str, qr_text: str = "", class_text: str = "") -> Dict[str, Any]:
+    """校验照片里有可读二维码并落盘。校验不过直接抛 400 让用户重拍。
+
+    扫码枪提交（``qr_text``）没有照片：把原文画成一张标准二维码当照片落盘。任务、重试、
+    失败复位、详情里的照片展示都以「有一张照片」为前提，画一张出来这些地方一处都不用改；
+    它与贴纸是同一段内容，重试时解出的也是同一个码。
+    """
+    scanned = (qr_text or "").strip()
+    if scanned:
+        text = normalize_scanned_qr(scanned, class_text)
+        path = save_photo(encode_qr_data_url(text))
+        log.info("[qrphoto] 扫码枪原文已画成二维码落盘: %s", path)
+        return {"photo_path": path, "qr_text": text}
     data_url = (photo or "").strip()
     if not data_url:
         raise HTTPException(status_code=400, detail="没有收到照片")
@@ -410,7 +452,7 @@ async def submit_shipping_qr_photo(
     from .actions import normalize_method_category
 
     method_category = normalize_method_category(req.method_category)
-    stored = validate_and_store(req.photo)
+    stored = validate_and_store(req.photo, req.qr_text or "", req.class_text or "")
 
     payload = {
         "todo_id": int(todo_id),

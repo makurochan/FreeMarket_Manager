@@ -95,7 +95,7 @@
             <el-button type="primary" plain @click="openBarcodeSearch">{{ t('inventory.barcodeSearch') }}</el-button>
             <el-button type="primary" plain :disabled="archive" @click="openImageSearch">{{ t('inventory.imageSearch') }}</el-button>
             <el-button
-              v-if="$can('inventory:warehouse') || $can('inventory:series') || $can('inventory:combine')"
+              v-if="$can('inventory:warehouse') || $can('inventory:series') || $can('inventory:combine') || $can('inventory:delete')"
               :disabled="archive"
               @click="enterListingPickMode()"
             >{{ t('inventory.multiSelect') }}</el-button>
@@ -111,6 +111,13 @@
             <el-button v-if="$can('inventory:combine')" type="primary" :disabled="!listingPickIds.size" @click="confirmListingPick">
               {{ t('inventory.combinedProduct') }}
             </el-button>
+            <el-button
+              v-if="$can('inventory:delete')"
+              type="danger"
+              :disabled="!listingPickIds.size"
+              :loading="pickDeleteSubmitting"
+              @click="submitPickDelete"
+            >{{ t('inventory.deleteInventory') }}</el-button>
             <el-button @click="exitListingPickMode">{{ t('inventory.cancelSelection') }}</el-button>
           </template>
         </div>

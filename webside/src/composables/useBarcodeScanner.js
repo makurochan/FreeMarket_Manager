@@ -40,10 +40,15 @@ function isEditable(el) {
 
 /**
  * @param {(code: string, focusedEl: Element|null) => void} onScan
+ * @param {{ maxGapMs?: number, idleSubmitMs?: number }} [options]
+ *   长内容（ゆうパケットポスト二维码 38 个字符、大写字母每个都带 Shift）扫码枪会分段发，段间停顿
+ *   超过 80ms 时前段被丢、只剩末尾一截。页面上没有别的键盘输入要护着时，可放宽这两个值。
  * @returns {{ recentKeys: import('vue').Ref<Array<{key: string, gap: number|null, target: string}>> }}
  *   最近收到的按键（诊断用：在页面上看扫码枪到底发了什么）
  */
-export function useBarcodeScanner(onScan) {
+export function useBarcodeScanner(onScan, options = {}) {
+  const maxGapMs = options.maxGapMs ?? MAX_GAP_MS
+  const idleSubmitMs = options.idleSubmitMs ?? IDLE_SUBMIT_MS
   const recentKeys = ref([])
   let buffer = ''
   let lastAt = 0
@@ -90,7 +95,7 @@ export function useBarcodeScanner(onScan) {
       return
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
-      const fast = buffer.length >= MIN_LENGTH && now - lastAt <= MAX_GAP_MS
+      const fast = buffer.length >= MIN_LENGTH && now - lastAt <= maxGapMs
       const code = buffer
       const tgt = bufferTarget || target
       reset()
@@ -106,7 +111,7 @@ export function useBarcodeScanner(onScan) {
       return
     }
     if (e.key.length !== 1) return // Shift 等修饰键本身不算字符，也不打断
-    if (buffer && now - lastAt > MAX_GAP_MS) buffer = ''
+    if (buffer && now - lastAt > maxGapMs) buffer = ''
     if (!buffer) bufferTarget = target
     buffer += e.key
     lastAt = now
@@ -119,7 +124,7 @@ export function useBarcodeScanner(onScan) {
         const tgt = bufferTarget
         reset()
         submit(code, tgt)
-      }, IDLE_SUBMIT_MS)
+      }, idleSubmitMs)
     }
   }
 

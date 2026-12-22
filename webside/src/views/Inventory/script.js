@@ -4109,6 +4109,56 @@ export default defineComponent({
       await exitListingPickMode()
     }
 
+    /** 多选删除：逐条走单件删除接口（假删除；有出品任务排队的会被后端 409 挡下） */
+    const pickDeleteSubmitting = ref(false)
+    async function submitPickDelete() {
+      if (!listingPickIds.value.size) {
+        ElMessage.warning(t('inventory.pickAtLeastOne'))
+        return
+      }
+      const ids = [...listingPickIds.value]
+      try {
+        await ElMessageBox.confirm(
+          t('inventory.pickDeleteConfirm', { count: ids.length }),
+          t('inventory.deleteInventoryTitle'),
+          { type: 'warning', confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel') }
+        )
+      } catch {
+        return
+      }
+      pickDeleteSubmitting.value = true
+      let ok = 0
+      const failed = []
+      try {
+        for (const id of ids) {
+          try {
+            await invApi.remove(id)
+            ok += 1
+          } catch {
+            failed.push(id)
+          }
+        }
+      } finally {
+        pickDeleteSubmitting.value = false
+      }
+      loadInventoryStats()
+      if (failed.length) {
+        // 只留下失败的那几条勾选，可直接重试
+        ElMessage.error(t('inventory.pickDeletePartialFailed', {
+          ok,
+          failed: failed.map((id) => `#${id}`).join('、')
+        }))
+        listingPickIds.value = new Set(failed)
+        for (const id of [...listingPickRows.keys()]) {
+          if (!listingPickIds.value.has(id)) listingPickRows.delete(id)
+        }
+        await load({ resetPage: false })
+        return
+      }
+      ElMessage.success(t('inventory.pickDeleteDone', { count: ok }))
+      await exitListingPickMode()
+    }
+
     function triggerInventoryImageFilePick(slotIdx, mode) {
       inventoryImagePickTargetIndex.value = slotIdx
       if (mode === 'capture') fileInputInventoryCapture.value?.click()
@@ -6253,6 +6303,8 @@ export default defineComponent({
       batchWarehouseSubmitting,
       openBatchWarehouseDialog,
       submitBatchWarehouse,
+      pickDeleteSubmitting,
+      submitPickDelete,
       triggerInventoryImageFilePick,
       triggerInventoryFileOnlyClick,
       stopProductImgCameraStream,

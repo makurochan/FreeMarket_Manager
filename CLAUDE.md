@@ -1386,6 +1386,12 @@ glared. `scan.via` records which layer won. `MERCARI_QR_INJECT_RESULT=0` disable
 Tasks queued before `qr_text` existed still fall back to feeding the original photo.
 `todo_items.ship_qr_text` keeps the decoded text **even on success**, when the photo is deleted —
 it is then the only local record of which code shipped.
+**A USB scanner gun can replace the photo** (todo 处理 dialog, `useBarcodeScanner` in `views/Todos/script.js`):
+both endpoints take `qr_text` instead of `photo`, and `qr_photo.normalize_scanned_qr` re-draws it as a clean QR
+that is stored as the "photo", so the task / retry / failure reset need no changes. The size comes from the
+code itself: the 7th char of the material code is `C` = ゆうパケットポストmini (専用封筒) / `B` = ゆうパケットポスト
+(発送用シール) — checked against every shipped row (2026-12), no exceptions; 専用箱 had no sample, other letters
+are refused. `C` with a single linked 包材 enqueues straight away, `B` stops at the 包材 page, then enqueues.
 If Mercari reads the code but **rejects** it (error dialog, e.g. 「この2次元コードはすでに別の取引で登録、発送されているため利用できません」),
 `qr_scan.push_remote_camera_frame` reports it as `error` (never `done`), both scan layers stop at once, and the
 task fails with `describe_scan_error`'s reason, saved to `todo_items.ship_qr_error` (cleared by `mark_shipping`)
@@ -1510,7 +1516,7 @@ the message instead of `404: …`.
 ### 一键修改发货时效 (`src/bulk_shipping_duration.py`)
 
 系统配置页的另一个整批操作：把「平台 / 账号」范围内**全部**在售商品的 発送までの日数 改成
-同一个值。和在售页的批量修改是同一件事的两个尺度（那里一次最多勾 10 件）。执行体是任务队列的
+同一个值。和在售页的批量修改是同一件事的两个尺度（那里按勾选逐件提交）。执行体是任务队列的
 **一条** `system.shipping_duration` 任务（不是 N 条 `on_sale.revise`）——限速循环必须由同一个循环控制。
 
 - **不含第二份平台分支**：单件走 `revise_on_sale_item`，它已按 `shop_accounts.platform` 分派

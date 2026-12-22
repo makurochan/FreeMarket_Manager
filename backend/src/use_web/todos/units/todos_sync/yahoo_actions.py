@@ -173,7 +173,14 @@ async def yahoo_ship_qr_endpoint(
         validate_contents_name,
     )
     from . import virtual_ship
-    from .qr_photo import cleanup_photo, decode_qr, mark_shipping, save_photo
+    from .qr_photo import (
+        cleanup_photo,
+        decode_qr,
+        encode_qr_data_url,
+        mark_shipping,
+        normalize_scanned_qr,
+        save_photo,
+    )
 
     aid, todo = _yahoo_todo_of(todo_id)
     item_id = str(getattr(todo, "item_id", "") or "").strip()
@@ -200,7 +207,14 @@ async def yahoo_ship_qr_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    qr_text = decode_qr(req.photo)
+    # 扫码枪提交没有照片：原文画成标准二维码当照片（同 qr_photo.validate_and_store）
+    scanned = (req.qr_text or "").strip()
+    if scanned:
+        qr_text = normalize_scanned_qr(scanned, req.size)
+        photo = encode_qr_data_url(qr_text)
+    else:
+        photo = req.photo
+        qr_text = decode_qr(photo)
     if not qr_text:
         raise HTTPException(
             status_code=400,
@@ -211,7 +225,7 @@ async def yahoo_ship_qr_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    photo_path = save_photo(req.photo)
+    photo_path = save_photo(photo)
     payload = {
         "todo_id": int(todo_id),
         "account_id": aid,
