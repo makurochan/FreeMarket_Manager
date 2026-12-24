@@ -7,43 +7,67 @@
     align-center
     destroy-on-close
     class="yahoo-request-dialog"
-    @open="load"
+    @open="load()"
   >
     <div v-loading="loading">
       <el-alert v-if="loadError" :title="loadError" type="warning" show-icon :closable="false" />
 
-      <div v-if="itemName" class="yr-item-name">{{ itemName }}</div>
+      <div v-if="itemName && mode !== 'discount'" class="yr-item-name">{{ itemName }}</div>
 
       <!-- 価格の相談 -->
       <template v-if="mode === 'discount' && !loadError">
+        <div class="yr-item-card">
+          <el-image
+            v-if="item?.photo"
+            :src="item.photo"
+            :preview-src-list="[item.photo]"
+            :preview-teleported="true"
+            fit="cover"
+            class="yr-item-thumb"
+            referrerpolicy="no-referrer"
+          />
+          <div class="yr-item-meta">
+            <div v-if="item?.name || itemName" class="yr-item-title">{{ item?.name || itemName }}</div>
+            <div v-if="item?.price" class="yr-item-price">¥{{ formatYen(item.price) }}</div>
+            <a :href="purchaseUrl({ platform: 'yahoo', item_id: itemId })" target="_blank" rel="noopener">{{ itemId }}</a>
+          </div>
+        </div>
         <el-empty v-if="!loading && !discounts.length" :description="t('notifications.yahooReq.noDiscount')" />
-        <el-table v-else :data="discounts" size="small" border>
-          <el-table-column :label="t('notifications.yahooReq.buyer')" min-width="140">
-            <template #default="{ row }">{{ row.nickname || row.requesterId }}</template>
-          </el-table-column>
-          <el-table-column :label="t('notifications.yahooReq.requestPrice')" width="110">
-            <template #default="{ row }">¥{{ formatYen(row.requestPrice) }}</template>
-          </el-table-column>
-          <el-table-column :label="t('notifications.yahooReq.status')" width="100">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.status === 'PENDING' ? 'warning' : 'info'">
-                {{ discountStatusLabel(row.status) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('notifications.yahooReq.actions')" width="170">
-            <template #default="{ row }">
-              <template v-if="row.status === 'PENDING'">
-                <el-button size="small" type="primary" :loading="busy" @click="onDiscount(row, 'accept')">
-                  {{ t('notifications.yahooReq.accept') }}
-                </el-button>
-                <el-button size="small" :loading="busy" @click="onDiscount(row, 'deny')">
-                  {{ t('notifications.yahooReq.deny') }}
-                </el-button>
+        <div v-else class="yr-offers">
+          <div
+            v-for="row in sortedDiscounts"
+            :key="row.id"
+            class="yr-offer"
+            :class="{ 'is-pending': isPending(row) }"
+          >
+            <div class="yr-buyer">
+              <el-avatar :size="36" :src="row.iconUrl || undefined">{{ (row.nickname || row.requesterId || '?').slice(0, 1) }}</el-avatar>
+              <span class="yr-buyer-name">{{ row.nickname || row.requesterId }}</span>
+            </div>
+            <div class="yr-offer-price">
+              <div class="yr-offer-amount">¥{{ formatYen(row.requestPrice) }}</div>
+              <div v-if="discountText(row.requestPrice)" class="yr-offer-off">{{ discountText(row.requestPrice) }}</div>
+            </div>
+            <div class="yr-offer-actions">
+              <template v-if="isPending(row) && ($can('notifications:price_offer') || $can('todos:price_offer'))">
+                <el-button
+                  type="danger"
+                  plain
+                  :loading="acting === `${row.id}:deny`"
+                  :disabled="busy"
+                  @click="onDiscount(row, 'deny')"
+                >{{ t('notifications.yahooReq.deny') }}</el-button>
+                <el-button
+                  type="success"
+                  :loading="acting === `${row.id}:accept`"
+                  :disabled="busy"
+                  @click="onDiscount(row, 'accept')"
+                >{{ t('notifications.yahooReq.accept') }}</el-button>
               </template>
-            </template>
-          </el-table-column>
-        </el-table>
+              <el-tag v-else :type="discountTagType(row.status)" effect="light">{{ discountStatusLabel(row.status) }}</el-tag>
+            </div>
+          </div>
+        </div>
       </template>
 
       <!-- 商品への質問 -->
@@ -136,6 +160,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '@/utils/notify'
 import { notificationsApi } from '@/api'
+import { purchaseUrl } from '@/utils/purchaseUrl.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -163,6 +188,9 @@ const loading = ref(false)
 const busy = ref(false)
 const loadError = ref('')
 const discounts = ref([])
+const item = ref(null)
+// 正在处理的那一条：`${id}:${action}`，只让被点的按钮转圈
+const acting = ref('')
 const threads = ref([])
 const replyText = reactive({})
 const bulk = ref(null)
@@ -188,13 +216,33 @@ function discountStatusLabel(s) {
   const txt = t(key)
   return txt === key ? s : txt
 }
+function isPending(row) {
+  return String(row?.status || '').toUpperCase() === 'PENDING'
+}
+function discountTagType(s) {
+  const map = { PENDING: 'warning', ACCEPTED: 'success', PURCHASED: 'success', DENIED: 'danger' }
+  return map[String(s || '').toUpperCase()] || 'info'
+}
+function discountText(offered) {
+  const price = Number(item.value?.price || 0)
+  const off = price ? Math.round((1 - Number(offered || 0) / price) * 100) : 0
+  return off > 0 ? t('dialogs.desiredPrice.discountText', { off }) : ''
+}
+// 待回复的排前面，同组内出价高的在前
+const sortedDiscounts = computed(() =>
+  [...discounts.value].sort((a, b) =>
+    Number(isPending(b)) - Number(isPending(a)) || Number(b.requestPrice || 0) - Number(a.requestPrice || 0)))
 function errMsg(e) {
   return e?.response?.data?.detail || e?.message || String(e)
 }
 
-async function load() {
+/** keep：处理完一条后的刷新，保留现有列表，弹窗不会先塌成空再弹开 */
+async function load({ keep = false } = {}) {
   loadError.value = ''
-  discounts.value = []
+  if (!keep) {
+    discounts.value = []
+    item.value = null
+  }
   threads.value = []
   bulk.value = null
   loading.value = true
@@ -202,6 +250,7 @@ async function load() {
     if (props.mode === 'discount') {
       const r = await notificationsApi.yahooDiscounts(props.itemId, props.accountId)
       discounts.value = r?.items || []
+      item.value = r?.item || null
     } else if (props.mode === 'question') {
       const r = await notificationsApi.yahooQuestions(props.itemId, props.accountId)
       threads.value = r?.threads || []
@@ -236,17 +285,19 @@ async function onDiscount(row, action) {
     : t('notifications.yahooReq.confirmDenyDiscount', { price: formatYen(row.requestPrice) })
   if (!(await confirm(msg))) return
   busy.value = true
+  acting.value = `${row.id}:${action}`
   try {
     const body = { account_id: props.accountId }
     if (action === 'accept') await notificationsApi.yahooDiscountAccept(props.itemId, row.id, body)
     else await notificationsApi.yahooDiscountDeny(props.itemId, row.id, body)
     ElMessage.success(t('notifications.yahooReq.done'))
     emit('done')
-    await load()
+    await load({ keep: true })
   } catch (e) {
     // http 拦截器已弹出后端给的错误原因
   } finally {
     busy.value = false
+    acting.value = ''
   }
 }
 
@@ -307,6 +358,33 @@ async function onBulkDeny() {
 
 <style scoped>
 .yr-item-name { font-weight: 600; margin-bottom: 10px; }
+.yr-item-card {
+  display: flex; align-items: center; gap: 14px; padding: 12px; margin-bottom: 14px;
+  border: 1px solid var(--el-border-color-lighter); border-radius: 10px; background: var(--el-fill-color-light);
+}
+.yr-item-thumb { width: 84px; height: 84px; border-radius: 8px; flex-shrink: 0; }
+.yr-item-meta { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 12px; }
+.yr-item-meta a { color: var(--el-color-primary); text-decoration: none; }
+.yr-item-title { font-size: 15px; font-weight: 600; line-height: 1.4; word-break: break-all; color: var(--el-text-color-primary); }
+.yr-item-price { font-size: 18px; font-weight: 700; color: var(--el-color-danger); }
+.yr-offers { display: flex; flex-direction: column; gap: 8px; }
+.yr-offer {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 160px; align-items: center; gap: 16px; padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter); border-left: 3px solid var(--el-border-color); border-radius: 8px;
+}
+.yr-offer.is-pending { border-left-color: var(--el-color-warning); }
+.yr-buyer { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.yr-buyer .el-avatar { flex-shrink: 0; }
+.yr-buyer-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yr-offer-price { text-align: right; }
+.yr-offer-amount { font-size: 16px; font-weight: 700; color: var(--el-color-danger); }
+.yr-offer-off { margin-top: 2px; font-size: 12px; color: var(--el-color-warning); }
+.yr-offer-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.yr-offer-actions .el-button + .el-button { margin-left: 0; }
+@media (max-width: 768px) {
+  .yr-offer { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; }
+  .yr-offer-actions { grid-column: 1 / -1; }
+}
 .yr-thread { border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 10px; margin-bottom: 12px; }
 .yr-thread-head { font-weight: 600; margin-bottom: 8px; }
 .yr-msg { max-width: 80%; padding: 6px 10px; border-radius: 6px; margin-bottom: 6px; white-space: pre-wrap; }

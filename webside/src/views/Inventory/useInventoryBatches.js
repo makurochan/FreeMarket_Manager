@@ -25,7 +25,7 @@ export function useInventoryBatches({ form, warehouseTreeMeta, t, onItemUpdated,
     return { arrived_at: nowStr(), warehouse_id: null, quantity: null, remark: '' }
   }
 
-  /** 已建档、非组合商品才有批次。批次建好后只可改备注 */
+  /** 已建档、非组合商品才有批次。批次建好后只可改备注（管理员还可改所属货架） */
   const batchesEnabled = computed(() => {
     const id = Number(form.value?.id)
     return Number.isFinite(id) && id > 0 && Number(form.value?.is_combined || 0) !== 1

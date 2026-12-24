@@ -6,11 +6,13 @@
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel
 
+from ....db_manage.database import DatabaseManager
 from ....db_manage.models.shop_accounts.shop_account import ShopAccountModel
 from ....use_yahoo.app_api import YahooAppApiError, YahooAppTokenMissing
 from ....use_yahoo.app_api import negotiation as nego
@@ -52,8 +54,6 @@ def _assert_yahoo_account(account_id: int) -> int:
 def _yahoo_message(exc: "YahooAppApiError") -> str:
     """雅虎拒绝时正文里带一句给人看的原因（``error.message``，如「…この相談は終了しました」），
     有就只给这句；没有再退回完整异常文本（含 URL 与状态码，便于排查）。"""
-    import json
-
     try:
         msg = ((json.loads(exc.body or "{}") or {}).get("error") or {}).get("message")
     except (TypeError, ValueError, AttributeError):
@@ -89,11 +89,28 @@ def _settle_if_none_pending(account_id: int, item_id: str, items: Any, state: st
     mark_price_offer_decided(int(account_id), item_id, state)
 
 
+def _local_item(item_id: str) -> Optional[Dict[str, Any]]:
+    """弹窗顶部的商品卡片：相談接口不带商品信息，取本地在售表；没同步过则返回 None。"""
+    rows = DatabaseManager().execute_query(
+        "SELECT [name], [price], [thumbnails], [status] FROM [on_sale_items] WHERE [item_id] = ? LIMIT 1",
+        ((item_id or "").strip(),),
+    )
+    if not rows:
+        return None
+    name, price, thumbnails, status = rows[0]
+    try:
+        thumbs = json.loads(thumbnails or "[]")
+    except (TypeError, ValueError):
+        thumbs = []
+    photo = thumbs[0] if isinstance(thumbs, list) and thumbs else None
+    return {"name": name, "price": price, "photo": photo, "status": status}
+
+
 async def yahoo_discounts_endpoint(item_id: str, account_id: int) -> Dict[str, Any]:
     items = await _call(account_id, lambda aid: nego.list_discounts(aid, item_id))
     # 打开弹窗时已经没有待处理的（在手机上处理过 / 已结束）也算完成
     _settle_if_none_pending(account_id, item_id, items, "EXPIRED")
-    return {"items": items}
+    return {"items": items, "item": _local_item(item_id)}
 
 
 async def _mark_settled(account_id: int, item_id: str, state: str) -> None:

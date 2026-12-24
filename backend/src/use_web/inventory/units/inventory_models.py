@@ -65,8 +65,9 @@ class InventoryBatchCreate(PydanticModel):
 
 
 class InventoryBatchUpdate(PydanticModel):
-    # 批次建好后只能改备注（批次时间 / 仓位 / 数量都不可改）
+    # 批次建好后只能改备注（批次时间 / 数量都不可改）；所属货架仅管理员可改
     remark: Optional[str] = None
+    warehouse_id: Optional[int] = None
 
 
 class InventoryBatchMerge(PydanticModel):

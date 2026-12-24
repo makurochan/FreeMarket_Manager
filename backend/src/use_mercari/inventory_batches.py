@@ -357,7 +357,7 @@ def get_batch(batch_id: int) -> Optional[Dict[str, Any]]:
 
 def update_batch(batch_id: int, fields: Dict[str, Any]) -> None:
     """批次建好后只能改备注：批次时间 / 仓位 / 数量都不可手改（数量只随售出/出库按先进先出
-    自动扣减，仓位只随整件换仓位 / 快递入库改投变动）。"""
+    自动扣减，仓位只随整件换仓位 / 快递入库改投变动，或由管理员单独改，见 move_batch）。"""
     db = DatabaseManager()
     cur = get_batch(batch_id)
     if not cur:
@@ -372,6 +372,38 @@ def update_batch(batch_id: int, fields: Dict[str, Any]) -> None:
         "UPDATE [inventory_batches] SET [remark] = ? WHERE [id] = ?",
         ((str(fields["remark"] or "")).strip() or None, int(batch_id)),
     )
+
+
+def move_batch(batch_id: int, warehouse_id: Optional[int]) -> bool:
+    """管理员在批次页直接改某一批的所属货架（None = 默认仓库 / 未分配），数量不变。返回是否真的换了。"""
+    db = DatabaseManager()
+    target = None if warehouse_id is None else int(warehouse_id)
+    with db.transaction():
+        cur = get_batch(batch_id)
+        if not cur:
+            raise LookupError("批次不存在")
+        if cur["stage"] == STAGE_TRANSIT:
+            raise ValueError("在途批次由快递单管理，不能在这里修改")
+        src = None if cur["warehouse_id"] is None else int(cur["warehouse_id"])
+        if src == target:
+            return False
+        db.execute_update(
+            "UPDATE [inventory_batches] SET [warehouse_id] = ? WHERE [id] = ?", (target, int(batch_id))
+        )
+        # 快递入库记录的货架跟着批次走（该列 NOT NULL，挪到未分配时不改）
+        if target is not None:
+            db.execute_update(
+                "UPDATE [inbound_receipts] SET [warehouse_id] = ? WHERE [batch_id] = ?", (target, int(batch_id))
+            )
+        # 审计流水（transactions.warehouse_id NOT NULL，来源或目标未分配的不记）
+        if src is not None and target is not None and cur["quantity"] > 0:
+            db.execute_insert(
+                "INSERT INTO [transactions] (type, inventory_id, warehouse_id, target_warehouse_id, "
+                "quantity, remark, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("transfer", cur["inventory_id"], src, target, cur["quantity"], "批次换货架", int(time.time())),
+            )
+        _sync_head_warehouse(db, cur["inventory_id"])
+    return True
 
 
 _UNSET = object()

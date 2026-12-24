@@ -126,9 +126,14 @@
   flex: 0 0 272px;
   width: 272px;
 }
+.product-edit-dialog-layout__aside--siblings {
+  flex: 0 0 220px;
+  width: 220px;
+}
 /* 关键：aside 内容绝对定位填满整栏，本栏就不会因图片多/组成多而撑高弹窗。
    配合 align-self:stretch，右侧各栏高度恒等于左侧表单栏，内容超出时在内部滚动。
    弹窗改成 max-height 之后这一条是必须的：否则 20 张图会把弹窗顶到 80vh 满高。 */
+.product-edit-dialog-layout__aside--siblings > .pef-siblings,
 .product-edit-dialog-layout__aside--images > .inventory-images-aside-block,
 .product-edit-dialog-layout__aside--combined > .combined-edit-aside-inner {
   position: absolute;
@@ -368,6 +373,7 @@ a.pef-lcard:hover {
 }
 .pef-batch-add .pef-batch-date.el-date-editor { width: 190px; }
 .pef-batch-add .pef-batch-shelf { width: 200px; }
+.pef-batch-shelf-edit { width: 100%; }
 .pef-batch-add .pef-batch-qty { width: 100px; }
 .pef-batch-add__remark { flex: 1 1 140px; min-width: 120px; }
 .pef-batch-first {
@@ -465,38 +471,69 @@ a.pef-lcard:hover {
   line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
-/* 一码多品切换条：同条码的各款式 × 品相 */
-.pef-siblings {
+/* 一码多品：弹窗左侧的同条码商品列表 */
+.pef-siblings__head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
   margin-bottom: 8px;
 }
-.pef-siblings__label {
-  font-size: 11.5px;
-  color: #8a94a8;
+.pef-siblings__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
-.pef-siblings__chip {
-  padding: 0 8px;
-  border: 1px solid #334366;
+.pef-siblings__item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: #1c2640;
+  background: transparent;
   color: #cbd5e1;
-  font-size: 11.5px;
-  line-height: 20px;
-  font-variant-numeric: tabular-nums;
+  text-align: left;
   cursor: pointer;
 }
-.pef-siblings__chip:hover {
-  background: #31405f;
-  color: #e5eaf3;
+.pef-siblings__item:hover {
+  background: #1c2640;
 }
-.pef-siblings__chip.is-active {
+.pef-siblings__item.is-active {
   border-color: #409eff;
-  background: #409eff;
-  color: #fff;
+  background: rgba(64, 158, 255, 0.16);
   cursor: default;
+}
+.pef-siblings__thumb {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #1c2640;
+}
+.pef-siblings__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pef-siblings__name {
+  font-size: 12.5px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+}
+.pef-siblings__meta {
+  font-size: 11px;
+  color: #8a94a8;
+  font-variant-numeric: tabular-nums;
 }
 /* 字体与管理番号徽标一致，只多一个整段选中方便复制 */
 .pef-section__badge--cipher {
@@ -977,11 +1014,16 @@ a.pef-lcard:hover {
     width: 100%;
     overflow: visible;
   }
-  .product-edit-dialog-layout__aside--images {
+  .product-edit-dialog-layout__aside--images,
+  .product-edit-dialog-layout__aside--siblings {
     flex: none;
     width: 100%;
   }
+  .pef-siblings__list {
+    max-height: 200px;
+  }
   /* 还原绝对定位的内容容器为常规流式布局 */
+  .product-edit-dialog-layout__aside--siblings > .pef-siblings,
   .product-edit-dialog-layout__aside--images > .inventory-images-aside-block,
   .product-edit-dialog-layout__aside--combined > .combined-edit-aside-inner {
     position: static;

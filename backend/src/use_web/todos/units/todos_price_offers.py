@@ -52,9 +52,10 @@ def _build_where(
         where.append(
             "(IFNULL(n.[message], '') LIKE ? "
             "OR IFNULL(n.[item_id], '') LIKE ? "
-            "OR IFNULL(n.[item_name], '') LIKE ?)"
+            "OR IFNULL(n.[item_name], '') LIKE ? "
+            "OR IFNULL(s.[name], '') LIKE ?)"
         )
-        params.extend([kw, kw, kw])
+        params.extend([kw, kw, kw, kw])
     return " AND ".join(where), params
 
 
@@ -85,7 +86,8 @@ def list_price_offer_todos(
     rows = DatabaseManager().execute_query(
         f"""
         SELECT n.[id], n.[account_id], n.[platform], n.[kind], n.[message],
-               COALESCE(n.[item_thumbnail], n.[photo_url]), n.[item_id], n.[item_name],
+               COALESCE(n.[item_thumbnail], n.[photo_url]), n.[item_id],
+               COALESCE(NULLIF(TRIM(n.[item_name]), ''), s.[name]),
                n.[price], COALESCE(n.[mercari_created], 0), n.[synced_at],
                a.[account_name], o.[state], o.[pending_count], o.[synced_at],
                CASE WHEN EXISTS (SELECT 1 FROM [todo_items] t
@@ -95,6 +97,8 @@ def list_price_offer_todos(
         LEFT JOIN [shop_accounts] a ON a.[id] = n.[account_id]
         LEFT JOIN [desired_price_offers] o
                ON o.[account_id] = n.[account_id] AND o.[item_id] = n.[item_id]
+        -- 雅虎通知里的商品名是截断的、入库时留空，用在售表的完整标题补上
+        LEFT JOIN [on_sale_items] s ON s.[item_id] = n.[item_id]
         WHERE {where_sql}
         ORDER BY COALESCE(n.[mercari_created], 0) DESC, n.[id] DESC
         """,

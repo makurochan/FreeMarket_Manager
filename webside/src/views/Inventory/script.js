@@ -1343,7 +1343,8 @@ export default defineComponent({
     // 再压一个 1200px 上限：4K 上 70vw 有 2600px+，字段会被拉成一条长条。
     // 栏宽不再按内容累加：右侧图片/组成明细是定宽，剩下的都给表单栏
     const productEditDialogWidth = computed(() =>
-      isMobile.value ? '96vw' : 'min(70vw, 1200px)'
+      // 左侧多一栏「同条码商品」时整体放宽，表单栏不被挤窄
+      isMobile.value ? '96vw' : showBarcodeSiblings.value ? 'min(86vw, 1420px)' : 'min(70vw, 1200px)'
     )
 
     const rules = computed(() => ({
@@ -4868,13 +4869,20 @@ export default defineComponent({
     }
 
     // ---- 一码多品：编辑弹窗内切换同条码的其他商品（各款式 × 品相）----
-    /** 当前商品所在条码下的全部商品（含自己）；只有一件时不显示切换条 */
+    /** 当前商品所在条码下的全部商品（含自己）；只有一件时不显示左侧列表 */
     const barcodeSiblings = ref([])
+    const showBarcodeSiblings = computed(() => !!form.value.id && barcodeSiblings.value.length > 1)
+    /** 正在编辑的那件跟着表单里的名称走 */
+    function siblingName(s) {
+      return (Number(s.id) === Number(form.value.id) ? form.value.name : s.name) || '-'
+    }
+    const siblingsListRef = ref()
     let barcodeSiblingsReq = 0
 
     async function loadBarcodeSiblings() {
       const req = ++barcodeSiblingsReq
-      barcodeSiblings.value = []
+      // 在列表里切换时先留着旧列表，免得左栏闪一下、滚动位置丢掉
+      if (!barcodeSiblings.value.some((s) => Number(s.id) === Number(form.value.id))) barcodeSiblings.value = []
       const code = String(form.value.product_barcode || '').trim()
       if (!form.value.id || !code || Number(form.value.is_combined || 0) === 1) return
       try {
@@ -4885,7 +4893,11 @@ export default defineComponent({
           ? [...items].sort((a, b) => (a.variant_no ?? 0) - (b.variant_no ?? 0)
             || String(a.grade || '').localeCompare(String(b.grade || '')) || a.id - b.id)
           : []
-      } catch { /* 切换条只是便捷入口，取不到就不显示 */ }
+        await nextTick()
+        siblingsListRef.value?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' })
+      } catch { /* 切换条只是便捷入口，取不到就不显示 */
+        if (req === barcodeSiblingsReq) barcodeSiblings.value = []
+      }
     }
 
     /** 切到同条码的另一件：先把本件未落库的编辑写掉，再在同一弹窗里打开那一件，停在原来的标签页 */
@@ -4904,6 +4916,8 @@ export default defineComponent({
       openDialog(row)
       formAutosaved = saved
       editActiveTab.value = tab
+      // 前后都停在「批次」页时标签值没变，watch 不触发，这里主动拉
+      if (tab === 'batches') inventoryBatches.loadBatches()
     }
 
     async function openScanDialog() {
@@ -6399,7 +6413,11 @@ export default defineComponent({
       handleInventoryImageFileChange,
       handleProductDialogClose,
       barcodeSiblings,
+      showBarcodeSiblings,
+      siblingName,
+      siblingsListRef,
       switchBarcodeSibling,
+      isAdmin: computed(() => auth.isAdmin),
       openScanDialog,
       stopScan,
       handleCameraCapture,

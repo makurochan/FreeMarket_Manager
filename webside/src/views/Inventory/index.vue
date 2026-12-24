@@ -613,6 +613,33 @@
         class="product-edit-dialog-layout product-edit-dialog-layout--with-aside"
         :class="{ 'product-edit-dialog-layout--combined': showCombinedEditDetail }"
       >
+        <!-- 一码多品：同条码下的其他款式 / 品相，点一下在本弹窗里切过去 -->
+        <aside v-if="showBarcodeSiblings" class="product-edit-dialog-layout__aside product-edit-dialog-layout__aside--siblings">
+          <div class="pef-siblings">
+            <div class="pef-siblings__head">
+              <span class="pef-section__title">{{ t('inventory.barcodeSiblings') }}</span>
+              <span class="pef-tab-count">{{ barcodeSiblings.length }}</span>
+            </div>
+            <div ref="siblingsListRef" class="pef-siblings__list">
+              <button
+                v-for="s in barcodeSiblings"
+                :key="s.id"
+                type="button"
+                class="pef-siblings__item"
+                :class="{ 'is-active': Number(s.id) === Number(form.id) }"
+                :title="siblingName(s)"
+                @click="switchBarcodeSibling(s.id)"
+              >
+                <img v-if="s.image" :src="thumbUrl(s.image, 120)" class="pef-siblings__thumb" loading="lazy" alt="" />
+                <span v-else class="pef-siblings__thumb" />
+                <span class="pef-siblings__text">
+                  <span class="pef-siblings__name">{{ siblingName(s) }}</span>
+                  <span class="pef-siblings__meta">{{ [s.mgmt_code || s.id, s.owner_user_name].filter(Boolean).join(' · ') }}</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </aside>
         <div class="product-edit-dialog-layout__form">
         <!-- ===== 基础信息 ===== -->
         <section class="pef-section">
@@ -656,19 +683,6 @@
               :title="t('inventory.syncFromArchiveTip')"
               @click="syncListingFromArchive"
             >{{ t('inventory.syncFromArchive') }}</el-button>
-          </div>
-          <!-- 一码多品：同条码下的其他款式 / 品相，点一下在本弹窗里切过去 -->
-          <div v-if="form.id && barcodeSiblings.length > 1" class="pef-siblings">
-            <span class="pef-siblings__label">{{ t('inventory.barcodeSiblings') }}</span>
-            <button
-              v-for="s in barcodeSiblings"
-              :key="s.id"
-              type="button"
-              class="pef-siblings__chip"
-              :class="{ 'is-active': Number(s.id) === Number(form.id) }"
-              :title="[s.name, s.owner_user_name].filter(Boolean).join(' · ')"
-              @click="switchBarcodeSibling(s.id)"
-            >{{ Number(s.id) === Number(form.id) ? editFormMgmtCode : (s.mgmt_code || s.id) }}</button>
           </div>
           <!-- 条码不再出现在表单里：进入弹窗的三条路径（扫码入库 / 商品入库 / 编辑已有行）
                都已把 form.barcode 填好，没有需要人手输入的场景 -->
@@ -1246,18 +1260,30 @@
                     <span class="pef-batch-no">#{{ row.batch_no || '-' }}</span>
                   </template>
                 </el-table-column>
-                <!-- 批次时间 / 货架 / 数量建批后都不可改，只有备注可改 -->
+                <!-- 批次时间 / 数量建批后都不可改；备注可改，货架仅管理员可改 -->
                 <el-table-column :label="t('inventory.arrivedAt')" min-width="150">
                   <template #default="{ row }">
                     <span class="pef-batch-time">{{ row.arrived_at || '-' }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column :label="t('inventory.belongingShelf')" min-width="150">
+                <el-table-column :label="t('inventory.belongingShelf')" :min-width="isAdmin && !archive ? 230 : 150">
                   <template #default="{ row }">
                     <!-- 在途批次由快递单管理：不在任何货架上 -->
                     <el-tag v-if="row.stage === 'transit'" type="warning" size="small" effect="light">
                       {{ t('inventory.batchInTransit', { no: row.shipment_tracking_no || ('#' + row.shipment_id) }) }}
                     </el-tag>
+                    <el-cascader
+                      v-else-if="isAdmin && !archive"
+                      :model-value="warehousePathOf(row.warehouse_id)"
+                      :options="warehouseCascaderOptionsWithDefault"
+                      :props="warehouseCascaderProps"
+                      :placeholder="row.warehouse_name || ''"
+                      separator="-"
+                      size="small"
+                      class="pef-batch-shelf-edit"
+                      popper-class="product-type-cascader-popper"
+                      @change="(p) => saveBatchField(row, 'warehouse_id', warehouseIdOfPath(p))"
+                    />
                     <span v-else class="pef-batch-shelf-text" :class="{ 'cell-muted': !row.warehouse_name }">
                       {{ row.warehouse_name || t('inventory.defaultWarehouse') }}
                     </span>

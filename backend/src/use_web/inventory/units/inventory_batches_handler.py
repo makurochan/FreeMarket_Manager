@@ -7,6 +7,7 @@ from ....db_manage import archive_view
 from ....db_manage.database import DatabaseManager
 from ....use_mercari import inventory_batches as ib
 from ....use_mercari.inventory_counters import recompute_listable_quantity
+from .inventory_crud import _follow_shelf_change
 from .inventory_helpers import _check_shelf_usable, _inventory_exists, _query_inventory_with_joins
 from .inventory_models import (
     InventoryBatchCreate, InventoryBatchMerge, InventoryBatchStockOut, InventoryBatchUpdate,
@@ -62,11 +63,23 @@ def create_inventory_batch(pid: int, data: InventoryBatchCreate):
     return _result(pid)
 
 
-def update_inventory_batch(pid: int, bid: int, data: InventoryBatchUpdate):
+def update_inventory_batch(pid: int, bid: int, data: InventoryBatchUpdate,
+                           claims: dict = Depends(require_auth)):
     _check_item(pid)
     _check_batch(pid, bid)
+    fields = data.model_dump(exclude_unset=True)
+    move = "warehouse_id" in fields
+    wid = fields.pop("warehouse_id", None)
+    if move:
+        if not claims.get("is_admin"):
+            raise HTTPException(status_code=403, detail="只有管理员可以修改批次的所属货架")
+        _check_warehouse(wid)
     try:
-        ib.update_batch(bid, data.model_dump(exclude_unset=True))
+        if move and ib.move_batch(bid, wid):
+            # 只有这一批在岸 = 整件都搬走了：已预扣、还没出库的明细也要改去新货架拣货
+            if sum(1 for b in ib.list_batches(pid) if b["stage"] != ib.STAGE_TRANSIT) == 1:
+                _follow_shelf_change(pid, wid)
+        ib.update_batch(bid, fields)
     except (ValueError, LookupError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _result(pid)
