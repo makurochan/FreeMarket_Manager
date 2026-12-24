@@ -34,6 +34,8 @@ import logging
 import tempfile
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from ..temp_files import track
+
 log = logging.getLogger(__name__)
 
 # ── 可调参数 ──────────────────────────────────────────────────────────────
@@ -175,6 +177,7 @@ def _embed(src_path: str, payload: List[int], *, corner: str) -> str:
 
         out = Image.fromarray(arr.astype(np.uint8), "RGB")
         tf = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
+        track(tf.name)
         tf.close()
         out.save(tf.name, format="JPEG", quality=95)
         return tf.name

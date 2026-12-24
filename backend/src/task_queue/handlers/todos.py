@@ -12,7 +12,8 @@ from typing import Any, Dict
 
 from fastapi import HTTPException
 
-from .. import progress
+from .. import progress, store
+from ._outcome import check_accounts
 
 log = logging.getLogger(__name__)
 
@@ -55,9 +56,10 @@ async def handle_sync(task: Dict[str, Any]) -> Dict[str, Any]:
     token = await begin_waiting("task", LABEL_FULL)
     try:
         async with progress.bridge(task["id"], "sync") as jid:
-            return await sync_todos_core(account_ids=account_ids, progress_job_id=jid)
+            result = await sync_todos_core(account_ids=account_ids, progress_job_id=jid)
     finally:
         lock_end(token)
+    return check_accounts(result, "待办同步")
 
 
 async def handle_bulk_review(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -468,6 +470,7 @@ async def _run_mercari_shipping_qr(
                 await confirm_change_shipping_method(
                     todo_id, method_category=method_category, progress_job_id=jid
                 )
+                store.drop_payload_key(task["id"], "method_category")
             if class_text:
                 # 开浏览器 → 选尺寸 → 完了する → 自动点「2次元コードを読み取る」进扫描页。
                 # 这一步原来在前台阻塞几十秒（全屏转圈），现在挪到这里。

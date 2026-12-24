@@ -145,7 +145,7 @@ const props = defineProps({
   accountId: { type: [Number, String], default: null },
 })
 
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'done'])
 
 const visible = computed({
   get: () => props.modelValue,
@@ -334,7 +334,10 @@ async function onSubmit() {
       { item_id: props.itemId, account_id: props.accountId || null, message: msg },
       { t },
     )
-    if (task) onVisibleChange(false)
+    if (task) {
+      emit('done', task)
+      onVisibleChange(false)
+    }
   } finally {
     posting.value = false
   }

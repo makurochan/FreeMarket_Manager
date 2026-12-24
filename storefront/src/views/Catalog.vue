@@ -23,19 +23,23 @@ const q = reactive({
   page: Number(route.query.page || 1) || 1
 })
 
+let loadSeq = 0
 async function load() {
+  const seq = ++loadSeq // 快速换筛选时，慢的旧响应回来直接丢掉
   loading.value = true
   error.value = ''
   try {
     const res = await fetchItems({ ...q, page_size: PAGE_SIZE })
+    if (seq !== loadSeq) return
     items.value = res.items
     total.value = res.total
   } catch (e) {
+    if (seq !== loadSeq) return
     error.value = e.message
     items.value = []
     total.value = 0
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

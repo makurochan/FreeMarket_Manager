@@ -24,6 +24,7 @@ from PIL import Image
 from starlette.concurrency import run_in_threadpool
 
 from src.app_paths import backend_root_str
+from src.db_manage.target_guard import is_running_on_mysql_test_db
 from src.image_hosting import assets as image_assets
 from src.image_hosting import settings as image_hosting_settings
 from src.image_hosting.client import ImageHostingClient, ImageHostingError, public_url_for
@@ -223,7 +224,7 @@ def _persist(filename: str, content: bytes, local_only: bool = False) -> str:
         return rel_path
     try:
         upload_existing_to_host(rel_path, content)
-    except ImageHostingError as exc:
+    except (ImageHostingError, RuntimeError) as exc:  # RuntimeError：映射没写进库，本地原图仍在
         # 有意只记日志不抛：图床临时不可用不该让「保存商品」整个失败。这张图留在本地
         # 照常可用，下次跑迁移会把它补传上去。
         log.warning("图片 %s 转存图床失败，暂留本地：%s", rel_path, exc)
@@ -307,6 +308,10 @@ def delete_image_file(path_or_url: Optional[str]) -> None:
         return
     val = path_or_url.strip()
     if not val.startswith("/imges/"):
+        return
+    # 图片文件不分库：测试库多半是正式库的副本，指着同一批文件，在这里删会让正式库的图 404
+    if is_running_on_mysql_test_db():
+        log.info("当前是测试库，保留图片文件 %s", val)
         return
     mapping = remote_mapping(val)
     if mapping:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import time
 from typing import Any, Dict, List, Optional
 
 from .base import Dialect
@@ -24,23 +25,53 @@ from ._translate import translate
 
 try:  # 延迟导入：仅在选用 mysql 后端时才需要 PyMySQL
     import pymysql
+    from pymysql.constants import SERVER_STATUS
 except Exception:  # noqa: BLE001
     pymysql = None
 
+
+_IO_TIMEOUT_SEC = 300
 
 # ---------------------------------------------------------------------------
 # 翻译包装器：让 cursor.execute / executemany 自动翻译 SQL
 # ---------------------------------------------------------------------------
 
+_DEADLOCK = 1213
+_DEADLOCK_RETRIES = 3
+
+
 class _TranslatingCursor:
-    def __init__(self, raw_cursor):
+    def __init__(self, raw_cursor, conn):
         self._c = raw_cursor
+        self._conn = conn
 
     def execute(self, sql, params=None):
-        return self._c.execute(translate(sql, params is not None), params)
+        return self._run(self._c.execute, translate(sql, params is not None), params)
 
     def executemany(self, sql, params_list):
-        return self._c.executemany(translate(sql, True), params_list)
+        # 大批量会被拆成多条语句，前面几条可能已提交，重试会重复写入
+        return self._run(self._c.executemany, translate(sql, True), params_list, retries=0)
+
+    def _run(self, fn, sql, params, retries=_DEADLOCK_RETRIES):
+        """死锁 1213：服务端已回滚整个事务。
+
+        单条自动提交的语句直接重试；事务里不能重试，还必须拦住后面的语句——事务已经没了，
+        再执行就是逐条自动提交，中途有人吞掉异常的话会留下半截写入。
+        """
+        for attempt in range(retries + 1):
+            if self._conn.deadlocked is not None:
+                raise self._conn.deadlocked
+            try:
+                return fn(sql, params)
+            except pymysql.err.OperationalError as e:
+                if e.args[:1] != (_DEADLOCK,):
+                    raise
+                if self._conn.in_tx:
+                    self._conn.deadlocked = e
+                    raise
+                if attempt == retries:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
 
     def __getattr__(self, name):
         return getattr(self._c, name)
@@ -62,18 +93,26 @@ class _TranslatingConnection:
     def __init__(self, raw_conn, pool):
         self._conn = raw_conn
         self._pool = pool
+        self.in_tx = False
+        self.deadlocked: Optional[Exception] = None  # 本事务已因死锁被服务端回滚
 
     def cursor(self, *a, **kw):
-        return _TranslatingCursor(self._conn.cursor(*a, **kw))
+        return _TranslatingCursor(self._conn.cursor(*a, **kw), self)
 
     def commit(self):
+        if self.deadlocked is not None:
+            raise self.deadlocked
         self._conn.commit()
+        self.in_tx = False
 
     def rollback(self):
         self._conn.rollback()
+        self.in_tx = False
+        self.deadlocked = None
 
     def begin(self):
         self._conn.begin()
+        self.in_tx = True
 
     def close(self):
         # 归还连接池；池满或连接失效则真正关闭
@@ -112,9 +151,14 @@ class _Pool:
             return self._connect()
 
     def release(self, conn) -> None:
+        # 调用方手动 begin 后中途抛异常时，事务还开着。原样还回池里的话，下一个借到它的请求
+        # 一 commit 就把那半截写入一起提交了（SQLite 的 close 会自动回滚，这里没有）。
+        # 用服务端状态位判断，正常归还不多花一次往返。
         try:
+            if (conn.server_status or 0) & SERVER_STATUS.SERVER_STATUS_IN_TRANS:
+                conn.rollback()
             self._q.put_nowait(conn)
-        except queue.Full:
+        except Exception:  # noqa: BLE001 池满，或回滚失败（连接已坏）：真正关闭
             try:
                 conn.close()
             except Exception:  # noqa: BLE001
@@ -165,6 +209,12 @@ class MysqlDialect(Dialect):
             charset="utf8mb4", collation="utf8mb4_unicode_ci",
             sql_mode="STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION,PIPES_AS_CONCAT",
             autocommit=True, conv=self._build_conv(),
+            # 连接半开（对端消失没发 FIN）时别无限等。要大于 innodb_lock_wait_timeout（50 秒），
+            # 否则等锁会被误判成断线；计的是单次收发，迁移时边读边收的大表不受影响
+            read_timeout=_IO_TIMEOUT_SEC, write_timeout=_IO_TIMEOUT_SEC,
+            # 默认的 REPEATABLE READ 下，重算可上架的 UPDATE 会给子查询扫过的整张 inventory 加共享锁，
+            # 两个事务各自先改了不同商品就互等成死锁；READ COMMITTED 只锁真正要改的行
+            init_command="SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
         )
 
     # ---- 连接与事务 -------------------------------------------------

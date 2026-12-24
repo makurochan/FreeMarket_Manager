@@ -193,12 +193,8 @@ async def batch_refresh_info_core(
             progress_job_id=progress_job_id,
         ),
     )
-    yahoo = await run_mercari_serial_async(
-        GLOBAL_QUEUE_KEY,
-        lambda: batch_refresh_yahoo_orders(
-            account_id=None, progress_job_id=progress_job_id
-        ),
-    )
+    # 雅虎自己逐账号进各账号的串行队列（见 batch_refresh._batch_refresh_all_accounts）
+    yahoo = await batch_refresh_yahoo_orders(account_id=None, progress_job_id=progress_job_id)
     # 汇总成与单平台同形状的统计，前端不必区分
     return {
         "total": int(mercari.get("total", 0)) + int(yahoo.get("total", 0)),

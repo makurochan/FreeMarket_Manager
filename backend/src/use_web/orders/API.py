@@ -10,11 +10,8 @@ from fastapi import APIRouter, Depends
 from ...page_access import require_feature
 
 from .units.orders_crud import (
-    create_order,
-    delete_order,
     exclude_order_from_settlement,
     rematch_order_products,
-    update_order,
 )
 from .units.orders_cancel import cancel_order_trade, list_cancel_reasons
 from .units.orders_messages import send_order_message
@@ -87,7 +84,6 @@ router.add_api_route(
 )
 router.add_api_route("/refresh-info", refresh_order_info, methods=["POST"], dependencies=_f("orders:sync", "todos:sync"))
 router.add_api_route("/refresh-progress/{job_id}", refresh_order_progress, methods=["GET"])
-router.add_api_route("", create_order, methods=["POST"])
 router.add_api_route("/{oid}/rematch", rematch_order_products, methods=["POST"], dependencies=_f("orders:bind"))
 # 不加入结算：一次性标记，之后 system/settlement 的汇总不再看见这笔订单
 router.add_api_route(
@@ -96,5 +92,3 @@ router.add_api_route(
 )
 router.add_api_route("/{oid}/cancel-reasons", list_cancel_reasons, methods=["POST"], dependencies=_f("orders:cancel_trade"))
 router.add_api_route("/{oid}/cancel-trade", cancel_order_trade, methods=["POST"], dependencies=_f("orders:cancel_trade"))
-router.add_api_route("/{oid}", update_order, methods=["PUT"])
-router.add_api_route("/{oid}", delete_order, methods=["DELETE"])

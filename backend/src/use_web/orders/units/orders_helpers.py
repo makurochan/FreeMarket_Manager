@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """订单管理共享辅助函数与常量。"""
-import json
 from typing import List, Optional
 
 from fastapi import HTTPException
@@ -30,13 +29,6 @@ ALL_ORDER_STATUSES = ORDER_STATUSES
 ORDER_TIME_FIELDS = frozenset({"updated", "purchase", "completed"})
 
 
-def _encode_thumbnails(urls: Optional[List[str]]) -> Optional[str]:
-    if not urls:
-        return None
-    out = [str(u).strip() for u in urls if u is not None and str(u).strip()]
-    return json.dumps(out, ensure_ascii=False) if out else None
-
-
 def _validate_status_query(status: Optional[str]) -> None:
     """列表/统计筛选：仅允许煤炉订单状态。"""
     if status is None or not str(status).strip():
@@ -56,18 +48,6 @@ def _validate_time_field(time_field: Optional[str]) -> None:
         return
     if str(time_field).strip().lower() not in ORDER_TIME_FIELDS:
         raise HTTPException(status_code=400, detail="时间筛选字段错误")
-
-
-def _validate_order_status(status: str):
-    if status not in ALL_ORDER_STATUSES:
-        raise HTTPException(status_code=400, detail="订单状态错误")
-
-
-def _normalize_order_no(order_no: str) -> str:
-    val = (order_no or "").strip()
-    if not val:
-        raise HTTPException(status_code=400, detail="订单号不能为空")
-    return val
 
 
 def _inventory_ids_for_order(order_no: str) -> List[int]:

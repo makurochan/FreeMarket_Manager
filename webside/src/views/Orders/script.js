@@ -1,6 +1,7 @@
 import { defineComponent, ref, computed, onMounted, watch, onBeforeUnmount, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
+import { useLatest } from '@/composables/useLatest.js'
 import { ElMessage } from '@/utils/notify'
 import {
   RefreshRight,
@@ -733,16 +734,18 @@ export default defineComponent({
 
     async function loadDetailOutboundLines(orderNo) {
       const ono = String(orderNo || '').trim()
+      const isLatest = latestDetailLines() // 快速换单时，上一单的明细晚到不能盖到这一单
       detailLines.value = []
       if (!ono) return
       detailLinesLoading.value = true
       try {
         const res = await orderApi.outboundLines(buildOutboundLinesParams(ono))
+        if (!isLatest()) return
         detailLines.value = sortOutboundLinesDisplay(Array.isArray(res?.items) ? res.items : [])
       } catch (e) {
         console.error('[订单出库明细]', e?.response?.data?.detail || e?.message || e)
       } finally {
-        detailLinesLoading.value = false
+        if (isLatest()) detailLinesLoading.value = false
       }
     }
 
@@ -1072,6 +1075,10 @@ export default defineComponent({
      * 其余调用都是「数据改了，重读一遍」，卡片视图原地重取当前窗口那几页，保住滚动位置。
      * 表格视图两者无差别。
      */
+    const latestList = useLatest()
+    const latestTotal = useLatest()
+    const latestDetailLines = useLatest()
+
     async function load(options = {}) {
       const { fromStart = false } = options
       if (isCardView.value) {
@@ -1079,11 +1086,13 @@ export default defineComponent({
         else await reloadCardWindow()
         return
       }
+      const isLatest = latestList()
       loading.value = true
       const params = { page: page.value, page_size: pageSize.value, ...listFilterParams() }
       const res = await orderApi.list(params).finally(() => {
-        loading.value = false
+        if (isLatest()) loading.value = false
       })
+      if (!isLatest()) return
       list.value = res.items || []
       total.value = res.total || 0
     }
@@ -1116,8 +1125,9 @@ export default defineComponent({
 
     /** 取一页订单（按当前筛选条件）；顺带刷新总条数 */
     async function fetchOrderPage(p, size) {
+      const isLatest = latestTotal()
       const res = await orderApi.list({ page: p, page_size: size, ...listFilterParams() })
-      total.value = Number(res?.total || 0)
+      if (isLatest()) total.value = Number(res?.total || 0)
       return sortOrderRows(res?.items)
     }
 
@@ -1197,7 +1207,8 @@ export default defineComponent({
       return `${(n * 100).toFixed(2)}%`
     }
 
-    function canStockOutLine(line) {
+    function canStockOutLine(line, order) {
+      if (String(order?.status || '') === 'cancelled') return false
       if (Number(line?.is_stocked_out || 0) === 1) return false
       if (line?.inventory_id == null) return false
       const qty = Math.max(1, Number(line?.quantity || 1))
@@ -1763,7 +1774,7 @@ export default defineComponent({
       } catch {
         return
       }
-      const todo = lines.filter(canStockOutLine)
+      const todo = lines.filter((l) => canStockOutLine(l, row))
       if (!todo.length) {
         ElMessage.info(t('orders.stockOutOrderNothing'))
         load()
@@ -1809,7 +1820,7 @@ export default defineComponent({
       const orderNo = String(orderRow?.order_no || '').trim()
       const lineId = Number(line?.id || 0)
       if (!orderNo || !lineId) return
-      if (!canStockOutLine(line)) return
+      if (!canStockOutLine(line, orderRow)) return
       const k = outboundLineKey(orderNo, lineId)
       lineStockingKey.value = k
       try {

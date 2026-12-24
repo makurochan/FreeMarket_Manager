@@ -6,6 +6,7 @@ import logging
 from typing import Any, Dict
 
 from .. import progress
+from ._outcome import check_accounts, check_items
 
 log = logging.getLogger(__name__)
 
@@ -18,9 +19,10 @@ async def handle_sync_new_data(task: Dict[str, Any]) -> Dict[str, Any]:
     token = await begin_waiting("task", LABEL_FULL)
     try:
         async with progress.bridge(task["id"], "sync") as jid:
-            return await sync_new_data_core(progress_job_id=jid)
+            result = await sync_new_data_core(progress_job_id=jid)
     finally:
         lock_end(token)
+    return check_accounts(result, "更新列表")
 
 
 async def handle_batch_refresh(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -32,12 +34,13 @@ async def handle_batch_refresh(task: Dict[str, Any]) -> Dict[str, Any]:
     token = await begin_waiting("task", LABEL_FULL)
     try:
         async with progress.bridge(task["id"], "sync") as jid:
-            return await batch_refresh_info_core(
+            result = await batch_refresh_info_core(
                 account_id=payload.get("account_id"),
                 progress_job_id=jid,
             )
     finally:
         lock_end(token)
+    return check_items(result, "更新状态")
 
 
 async def handle_refresh_one(task: Dict[str, Any]) -> Dict[str, Any]:

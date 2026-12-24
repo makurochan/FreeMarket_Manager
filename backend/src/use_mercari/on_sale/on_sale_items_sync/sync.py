@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """在售列表同步主流程：apply_on_sale_list_sync / sync_on_sale_items_from_mercari"""
 
+import asyncio
 import time
 from typing import Any, Dict, List, Optional
 from ...get_order.get_on_sale.on_sale_list import LISTINGS_PAGE_URL, capture_on_sale_list_via_mitm_session
@@ -192,7 +193,8 @@ async def sync_on_sale_items_from_mercari(
             "apply_sync",
             f"已获取 {len(items)} 件在售商品，正在写入本地数据库…",
         )
-        stats = apply_on_sale_list_sync(seller_key, items, meta)
+        # 逐件写库 + 对账，放线程里跑：在事件循环上跑会让所有请求和另一条通道一起停住
+        stats = await asyncio.to_thread(apply_on_sale_list_sync, seller_key, items, meta)
         inserted_ids = stats.get("inserted_item_ids") or []
         if inserted_ids:
             report(
@@ -226,7 +228,7 @@ async def sync_on_sale_items_from_mercari(
         )
         for idx, iid in enumerate(existing_iids, start=1):
             try:
-                out = relink_inventory_from_persisted_listing(iid)
+                out = await asyncio.to_thread(relink_inventory_from_persisted_listing, iid)
                 sync = out.get("sync") if isinstance(out, dict) else None
                 if sync and sync.get("updated"):
                     relinked += 1

@@ -198,7 +198,7 @@ const props = defineProps({
   notificationId: { type: [Number, String], default: null },
 })
 
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'done'])
 
 const visible = computed({
   get: () => props.modelValue,
@@ -458,6 +458,7 @@ async function submitDecision(action, extra = {}) {
     { t },
   )
   if (!task) return
+  emit('done', task)
   emit('update:modelValue', false)
   resetState()
 }

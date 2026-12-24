@@ -289,6 +289,32 @@ def recover_orphans() -> List[Dict[str, Any]]:
     return orphans
 
 
+def cancel_all_pending(reason: str) -> int:
+    """把排队中的任务全部取消，返回条数。出品的预扣减**保留**（这份任务可能在另一个库里已经执行过）。"""
+    changed = DatabaseManager().execute_update(
+        """
+        UPDATE [task_queue]
+        SET [status] = ?, [finished_at] = ?, [active_dedup_key] = NULL, [error] = ?
+        WHERE [status] = ?
+        """,
+        (CANCELED, now_ts(), reason, PENDING),
+    )
+    if changed:
+        log.warning("[task_queue] 取消 %d 条排队任务：%s", changed, reason)
+    return int(changed or 0)
+
+
+def drop_payload_key(task_id: int, key: str) -> None:
+    """从任务参数里去掉一项：该步骤已在平台上生效，之后重试 / 重新扫码时不该再做一遍。"""
+    task = get_task(task_id) or {}
+    payload = dict(task.get("payload") or {})
+    if payload.pop(key, None) is not None:
+        DatabaseManager().execute_update(
+            "UPDATE [task_queue] SET [payload] = ? WHERE [id] = ?",
+            (json.dumps(payload, ensure_ascii=False), int(task_id)),
+        )
+
+
 # ──────────────────────────── 查询 ──────────────────────────── #
 
 def has_active_tasks(

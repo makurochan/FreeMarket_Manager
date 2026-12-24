@@ -131,6 +131,14 @@ def _item_to_order_data(
     }
 
 
+def _yahoo_completed_at(order_no: str) -> Optional[int]:
+    """买家受取評価的时刻（秒），取自已入库的「取引完了」通知；交易页上没有这个时间。"""
+    from ....use_yahoo.notifications.order_completion import completed_item_ids
+
+    ms = completed_item_ids(order_no).get(order_no)
+    return int(ms // 1000) if ms else None
+
+
 def _upsert_order(order_data: Dict[str, Any]) -> str:
     """
     将单条订单写入数据库。
@@ -149,6 +157,9 @@ def _upsert_order(order_data: Dict[str, Any]) -> str:
 
     if existing is None:
         record = OrderModel(**order_data)
+        if record.status == "done" and not record.completed_at and record.platform == "yahoo":
+            # 首次导入的旧单只认通知里的时间；没有就留空（写「现在」会把一批旧单全算进本期结算）
+            record.completed_at = _yahoo_completed_at(order_no)
         record.save()
         return "inserted"
 
@@ -170,6 +181,12 @@ def _upsert_order(order_data: Dict[str, Any]) -> str:
         val = order_data.get(opt_col)
         if val is not None and str(val).strip():
             setattr(existing, opt_col, val)
+    if (
+        existing.platform == "yahoo" and existing.status == "done"
+        and old_status != "done" and not existing.completed_at
+    ):
+        # 结算按完成时间归期。不写的话会退回购入时间，跨期完成的单落进已结算的区间，再也结不到
+        existing.completed_at = _yahoo_completed_at(order_no) or int(time.time())
     if not newly_cancelled:
         existing.save()
         return "updated"

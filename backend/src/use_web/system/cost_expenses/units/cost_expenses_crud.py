@@ -9,7 +9,7 @@ from .....db_manage.database import DatabaseManager
 from .....db_manage.models.system.cost_expense import CostExpenseModel
 from .....db_manage.models.orders.order import OrderModel
 
-from .cost_expenses_models import CostExpenseCreate, CostExpenseUpdate
+from .cost_expenses_models import CostExpenseCreate, CostExpenseUpdate, ShipPackagingBody
 from .cost_expenses_helpers import (
     ALLOWED_TYPES,
     _apply_order_net_income_cost,
@@ -86,6 +86,34 @@ def list_cost_expenses(
 
 
 def create_cost_expense(data: CostExpenseCreate):
+    return _create_expense(data)
+
+
+def set_ship_packaging(data: ShipPackagingBody):
+    """待办发货向导记包材：把这一单由向导记的包材**设成** ``items``，重复提交结果不变。
+
+    发货在后台任务里跑，失败后会重新发货；逐笔新增的话每重发一次就多记一笔，净收益被重复扣。
+    """
+    order_no = _ensure_order_exists(_validate_required_text(data.order_no, "订单号"))
+    _reject_if_order_period_settled(order_no)
+    with db.transaction():
+        # 先锁订单行：两次提交撞在一起时，后到的要等前一次提交完再读旧行
+        db.execute_update(
+            "UPDATE [orders] SET [packaging_waived] = [packaging_waived] WHERE [order_no] = ?", (order_no,)
+        )
+        for row in CostExpenseModel.find_all(where="[order_no] = ? AND [from_ship] = 1", params=(order_no,)):
+            _remove_expense(row)
+        for it in data.items:
+            _create_expense(
+                CostExpenseCreate(
+                    item_name=it.item_name, quantity=it.quantity, unit_price=it.unit_price, order_no=order_no,
+                ),
+                from_ship=1,
+            )
+    return {"ok": True, "count": len(data.items)}
+
+
+def _create_expense(data: CostExpenseCreate, *, from_ship: Optional[int] = None):
     item_name = _validate_required_text(data.item_name, "物品名称")
     expense_quantity = _validate_positive_int(data.quantity, "数量")
     # 包材源行只查一次，复用于库存校验与类型同步（原先三处各查一次 cost_records）
@@ -160,6 +188,7 @@ def create_cost_expense(data: CostExpenseCreate):
                 source_record_id=source_record_id,
                 owner=owner_item.get("owner"),
                 order_no=bound_order_no,
+                from_ship=from_ship,
                 record_time=record_time,
             )
             if not row.save():
@@ -250,19 +279,18 @@ def delete_cost_expense(cid: int):
     row = CostExpenseModel.find_by_id(id=cid)
     if not row:
         raise HTTPException(status_code=404, detail="记录不存在")
+    _reject_if_order_period_settled(row.order_no)
+    with db.transaction():
+        _remove_expense(row)
+    return {"message": "删除成功"}
 
-    item_name = (row.item_name or "").strip()
+
+def _remove_expense(row: CostExpenseModel) -> None:
+    """删一行支出并逆转新增时的两处副作用：归还包材库存、恢复订单净收益。须在事务里调用。"""
     qty = int(row.quantity or 0)
     # 实际扣减的物理库存以 stock_qty 为准（拆分行 quantity 只承载金额分摊）；历史行回退用 quantity
     stock_qty = int(row.stock_qty) if row.stock_qty is not None else qty
-    expense_total = qty * int(row.unit_price or 0)
-    order_no = row.order_no
-    _reject_if_order_period_settled(order_no)
-
-    with db.transaction():
-        if not row.delete():
-            raise HTTPException(status_code=500, detail="删除失败")
-        # 逆转新增时的两处副作用：归还包材库存、恢复订单净收益
-        _restore_packaging_stock(item_name, stock_qty, record_id=row.source_record_id)
-        _restore_order_net_income_cost(order_no, expense_total)
-    return {"message": "删除成功"}
+    if not row.delete():
+        raise HTTPException(status_code=500, detail="删除失败")
+    _restore_packaging_stock((row.item_name or "").strip(), stock_qty, record_id=row.source_record_id)
+    _restore_order_net_income_cost(row.order_no, qty * int(row.unit_price or 0))

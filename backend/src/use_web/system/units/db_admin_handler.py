@@ -169,12 +169,22 @@ async def switch_database(body: SwitchIn) -> SwitchOut:
     return SwitchOut(ok=True, message=msg, tables=[], restarting=restarting)
 
 
+def _require_settings_applied() -> None:
+    from ....db_manage.target_guard import UnsafeTargetError, assert_settings_applied
+
+    try:
+        assert_settings_applied()
+    except UnsafeTargetError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
 async def migrate_database(body: SwitchIn) -> SwitchOut:
     """只把当前数据库的数据迁移到目标数据库（逐表校验行数），不改变当前生效后端。"""
     if body.backend not in ("sqlite", "mysql"):
         raise HTTPException(status_code=400, detail=f"未知后端：{body.backend}")
 
-    current = db_settings.get_active_backend()
+    _require_settings_applied()
+    current = get_db_manager().db.dialect.name
     if body.backend == current:
         raise HTTPException(status_code=400, detail=f"目标与当前数据库相同（{current}），无需迁移")
 
@@ -263,8 +273,13 @@ async def hot_switch_mysql_database(body: HotSwitchIn) -> HotSwitchOut:
     并在切换期间持锁以阻止新同步开始。成功后原子替换 DatabaseManager 的方言并在
     目标库补齐表结构，任一步失败则回滚到原库。
     """
+    _require_settings_applied()
     if db_settings.get_active_backend() != "mysql":
         raise HTTPException(status_code=400, detail="热切换仅在 MySQL 模式下可用")
+    from ....image_hosting import migration as image_migration
+    if image_migration.status()["running"]:
+        # 搬运线程边搬边往业务库写映射：换了库，后面的映射会写进另一个库，原库的图就找不到了
+        raise HTTPException(status_code=409, detail="图片正在搬运，请等它结束或停止后再切换数据库")
 
     target = (body.database or "").strip()
     if not target:
@@ -311,7 +326,11 @@ async def hot_switch_mysql_database(body: HotSwitchIn) -> HotSwitchOut:
         # 切过去后 initialize_database() 会删掉目标库里所有本系统不认识的表。库名输错成
         # 别的应用的库就是灾难，所以目标库里有陌生表时直接拒绝，列出来让人看。
         defined = {m.get_table_name() for m in mgr.models} | {"product_types"}
-        foreign = [t for t in new_dialect.get_all_tables(mgr.db) if t not in defined]
+        # （get_all_tables 只用执行器跑查询、库名取自方言本身）
+        foreign = [
+            t for t in new_dialect.get_all_tables(mgr.db)
+            if t not in defined and not migrator.is_leftover_table(t)
+        ]
         if foreign:
             shown = ", ".join(foreign[:20]) + (" …" if len(foreign) > 20 else "")
             raise HTTPException(
@@ -325,8 +344,12 @@ async def hot_switch_mysql_database(body: HotSwitchIn) -> HotSwitchOut:
         db_settings.set_active_mysql_database(target)  # 持久化，重启后仍指向该库
 
         # 在目标库补齐表结构（幂等）；失败则回滚到原库
+        canceled = 0
         try:
             ok = mgr.initialize_database()
+            if ok:
+                # 必须在恢复领任务之前：目标库里遗留的排队任务不能被当成新任务执行
+                canceled = task_worker.settle_leftover_tasks()
         except Exception as e:  # noqa: BLE001
             mgr.db.dialect = old_dialect
             db_settings.set_active_mysql_database(current)
@@ -350,5 +373,6 @@ async def hot_switch_mysql_database(body: HotSwitchIn) -> HotSwitchOut:
 
     return HotSwitchOut(
         ok=True, database=target,
-        message=f"已热切换到数据库 `{target}`（无需重启）",
+        message=f"已热切换到数据库 `{target}`（无需重启）"
+                + (f"；该库里 {canceled} 条排队任务已取消，需要的话到任务页重试" if canceled else ""),
     )

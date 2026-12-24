@@ -626,8 +626,9 @@ export default defineComponent({
         auto_fetch_relist: form.value.auto_fetch_relist === 1 ? 1 : 0,
         // 确认后隐藏商品只有煤炉有；后端对雅虎账号一律按关闭处理
         profile_hide: form.value.platform === 'yahoo' ? 0 : (form.value.profile_hide === 1 ? 1 : 0),
-        pause_start_time: String(form.value.pause_start_time || '').trim() || null,
-        pause_end_time: String(form.value.pause_end_time || '').trim() || null,
+        // '' 表示清空；null 在后端是「这次不改」
+        pause_start_time: String(form.value.pause_start_time || '').trim(),
+        pause_end_time: String(form.value.pause_end_time || '').trim(),
       }
       // 每项独立间隔：'' 表示关闭该项（后端 is_open 由是否有任一项开启派生）
       for (const def of FETCH_TASKS) {
@@ -764,7 +765,12 @@ export default defineComponent({
       cancelAutoSave()
       autoSaveSuppressed = true
       const id = form.value.id
-      await remove(id)
+      try {
+        await remove(id)
+      } catch {
+        autoSaveSuppressed = false // 没删成，弹窗还开着：后面的修改照常自动保存
+        return
+      }
       dialogVisible.value = false
     }
 

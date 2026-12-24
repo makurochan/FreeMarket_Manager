@@ -452,6 +452,15 @@ async def submit_shipping_qr_photo(
     from .actions import normalize_method_category
 
     method_category = normalize_method_category(req.method_category)
+    if (
+        not method_category
+        and (getattr(todo, "ship_qr_state", "") or "") == "failed"
+        and (req.class_text or "") == (getattr(todo, "ship_qr_class_text", "") or "")
+    ):
+        # 「重新拍照」：尺寸沿用上次的，上次没换成的配送方式也得接着换
+        from .qr_retry import pending_method_category
+
+        method_category = pending_method_category(int(todo_id))
     stored = validate_and_store(req.photo, req.qr_text or "", req.class_text or "")
 
     payload = {

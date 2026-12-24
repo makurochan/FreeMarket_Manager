@@ -73,6 +73,13 @@ class CostExpenseModel(BaseModel):
                 'not_null': False,
                 'default': None,
             },
+            # 1 = 待办发货向导记的包材。同一单重新发货时先撤掉上一次记的这些再记，不会越记越多；
+            # 订单页 / 支出页手动加的（NULL）不受影响。
+            'from_ship': {
+                'type': 'INTEGER',
+                'not_null': False,
+                'default': None,
+            },
             'record_time': {
                 'type': 'INTEGER',
                 'not_null': True,

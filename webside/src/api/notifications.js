@@ -1,6 +1,9 @@
 import http from './http'
 
 // お知らせ通知（本地缓存 services/notification/v1/list）→ /mercariV2/src/use_web/notifications/*
+// 后端要先提交再回读，单次请求各允许 30 秒；默认 15 秒会先报超时，诱导人重发
+const YAHOO_WRITE = { timeout: 90000 }
+
 export const notificationsApi = {
   list: (params) => http.get('/use_web/notifications', { params }),
   kinds: () => http.get('/use_web/notifications/kinds'),
@@ -87,11 +90,13 @@ export const notificationsApi = {
     http.post(
       `/use_web/notifications/yahoo/discounts/${encodeURIComponent(itemId)}/${encodeURIComponent(discountId)}/accept`,
       data,
+      YAHOO_WRITE,
     ),
   yahooDiscountDeny: (itemId, discountId, data) =>
     http.post(
       `/use_web/notifications/yahoo/discounts/${encodeURIComponent(itemId)}/${encodeURIComponent(discountId)}/deny`,
       data,
+      YAHOO_WRITE,
     ),
   yahooQuestions: (itemId, accountId) =>
     http.get(`/use_web/notifications/yahoo/questions/${encodeURIComponent(itemId)}`, {
@@ -101,13 +106,14 @@ export const notificationsApi = {
     http.post(
       `/use_web/notifications/yahoo/questions/${encodeURIComponent(itemId)}/${encodeURIComponent(questionerId)}/reply`,
       data,
+      YAHOO_WRITE,
     ),
   yahooBulkDetail: (bulkRequestId, accountId) =>
     http.get(`/use_web/notifications/yahoo/bulk/${encodeURIComponent(bulkRequestId)}`, {
       params: { account_id: accountId },
     }),
   yahooBulkAccept: (bulkRequestId, data) =>
-    http.post(`/use_web/notifications/yahoo/bulk/${encodeURIComponent(bulkRequestId)}/accept`, data),
+    http.post(`/use_web/notifications/yahoo/bulk/${encodeURIComponent(bulkRequestId)}/accept`, data, YAHOO_WRITE),
   yahooBulkDeny: (bulkRequestId, data) =>
-    http.post(`/use_web/notifications/yahoo/bulk/${encodeURIComponent(bulkRequestId)}/deny`, data),
+    http.post(`/use_web/notifications/yahoo/bulk/${encodeURIComponent(bulkRequestId)}/deny`, data, YAHOO_WRITE),
 }

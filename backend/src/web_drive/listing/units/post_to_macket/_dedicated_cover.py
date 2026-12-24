@@ -14,6 +14,7 @@ import logging
 import tempfile
 from typing import List, Optional, Sequence
 
+from src.temp_files import track
 from ._watermark import _load_font
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,7 @@ def build_dedicated_cover(buyer_name: str, main_image: Optional[str]) -> str:
         _draw_centered(draw, "専用", title_font, cx, y0 + int(card_h * 0.66), (214, 48, 49))
 
     tf = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
+    track(tf.name)
     tf.close()
     bg.save(tf.name, format="JPEG", quality=92)
     return tf.name

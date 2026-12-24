@@ -80,6 +80,7 @@ async def run_auto_relist_for_orders(
     # 账号级「自动上架」开关：传入了 account_id 且未开启 → 直接跳过
     if account_id is not None and not _account_relist_enabled(account_id):
         return
+    _release_sold_listings(nos)
     # 同轮去重：同一库存在本次调用内最多补挂一次（防同批多笔售出订单重复上架）
     relisted_in_run: Set[int] = set()
     for ono in nos:
@@ -92,6 +93,28 @@ async def run_auto_relist_for_orders(
             )
         except Exception as exc:  # 单个订单失败不影响其余订单与同步主流程
             log.exception("[auto_relist] 订单 %s 补挂异常：%s", ono, exc)
+
+
+def _release_sold_listings(order_nos: List[str]) -> None:
+    """把刚售出的那几条挂牌先移出在售（订单号就是商品 ID）。
+
+    订单同步常跑在在售同步之前：此刻已售那件既还计着在售、又已计入待出，同一件货从可上架里
+    扣了两次，余量恰好剩最后一件时会算成 0、漏掉补挂，而订单已标记处理过不会再试。
+    这里做的就是下一次在售同步必做的事（缺席软删 + 对账），重复执行无害。
+    """
+    from .inventory_counters import reconcile_listing_counts
+
+    ph = ",".join("?" * len(order_nos))
+    try:
+        released = DatabaseManager().execute_update(
+            f"UPDATE [on_sale_items] SET [is_delete] = 1 "
+            f"WHERE TRIM([item_id]) IN ({ph}) AND COALESCE([is_delete], 0) = 0",
+            tuple(order_nos),
+        )
+        if released:
+            reconcile_listing_counts(order_nos)
+    except Exception:
+        log.exception("[auto_relist] 移出已售挂牌失败：%s", order_nos)
 
 
 def _resolve_account_id(seller_id: Optional[str], account_id: Optional[int]) -> Optional[int]:

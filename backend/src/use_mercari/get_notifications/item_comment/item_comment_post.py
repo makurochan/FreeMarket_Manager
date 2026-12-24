@@ -132,14 +132,27 @@ async def _click_submit_button(page: Any) -> None:
     raise RuntimeError(f"未找到「{COMMENT_SUBMIT_TEXT}」按钮: {last_exc}")
 
 
+#: 本机与煤炉时钟的容差；煤炉的发言时间只到秒
+_CLOCK_SKEW_MS = 120_000
+
+
+def _own_user_id(account_id: int) -> str:
+    """本账号的煤炉用户 id（= seller_id）；没记录返回空串，不按用户核对。"""
+    from ....db_manage.models.shop_accounts.shop_account import ShopAccountModel
+
+    acc = ShopAccountModel.find_by_id(id=int(account_id))
+    return str(getattr(acc, "seller_id", "") or "").strip()
+
+
 def _find_posted_comment(
-    refreshed: Optional[Dict[str, Any]], message: str
+    refreshed: Optional[Dict[str, Any]], message: str, *, since_ms: int, own_user_id: str = ""
 ) -> Optional[Dict[str, Any]]:
     """在刷新后的评论列表里找刚发的那条。
 
     返回值三态：命中的评论 / ``None``。调用方靠 ``refreshed`` 是否为 None 区分
     「确实没找到」和「压根没刷新成功、无从判断」。
 
+    只认点发送之后、本账号发的：同一商品上以前发过同样的话术时，不能拿旧的那条当作发成功了。
     比对做空白归一化：煤炉会把连续空白折叠、并裁掉首尾空白，原样比对会误判成没发出去。
     """
     if not isinstance(refreshed, dict):
@@ -152,6 +165,12 @@ def _find_posted_comment(
         return None
     for c in comments:
         if not isinstance(c, dict):
+            continue
+        created = c.get("created_ms")
+        if created and int(created) < since_ms:
+            continue
+        uid = str(c.get("user_id") or "").strip()
+        if own_user_id and uid and uid != own_user_id:
             continue
         got = re.sub(r"\s+", "", str(c.get("message") or ""))
         if got == want:
@@ -220,6 +239,7 @@ async def post_item_comment(
         await _fill_textarea(page, COMMENT_TEXTAREA_SELECTOR, msg)
         await asyncio.sleep(0.3)
         report("click_submit", "正在点击「コメントする」…")
+        clicked_ms = int(time.time() * 1000)
         await _click_submit_button(page)
 
         # 等评论 POST 完成
@@ -257,7 +277,9 @@ async def post_item_comment(
     # 拒掉这次提交，页面上并不总有醒目提示。上面为了刷新列表**已经把最新评论抓回来了**，
     # 拿它核对一下几乎不花额外成本；不核对的话，前端会弹「发送成功」并清空输入框，
     # 用户以为回复过买家了，其实没有。
-    verified = _find_posted_comment(refreshed, msg)
+    verified = _find_posted_comment(
+        refreshed, msg, since_ms=clicked_ms - _CLOCK_SKEW_MS, own_user_id=_own_user_id(aid)
+    )
     if refreshed is not None and verified is None:
         # 拿到了刷新后的完整评论列表，里面确实没有这条 → 有确凿证据说明没发出去
         raise RuntimeError(

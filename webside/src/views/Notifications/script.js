@@ -2,10 +2,11 @@ import { defineComponent, computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
+import { useLatest } from '@/composables/useLatest.js'
 import { ElMessage } from '@/utils/notify'
 import { Download, Loading } from '@element-plus/icons-vue'
 import { notificationsApi, TASK_TYPES } from '@/api'
-import { submitTask } from '@/utils/taskSubmit.js'
+import { submitTask, waitTask } from '@/utils/taskSubmit.js'
 import { useMercariAccountStore } from '@/stores/mercariAccount.js'
 import { useViewModeStore } from '@/stores/viewMode.js'
 import BundlePurchaseDialog from '@/components/BundlePurchaseDialog.vue'
@@ -199,25 +200,31 @@ export default defineComponent({
       return { only_unread: true }
     }
 
+    const latestList = useLatest()
+    const latestChipCounts = useLatest()
+
     async function loadChipCounts() {
+      const isLatest = latestChipCounts()
       try {
         const res = await notificationsApi.chipCounts(countParams())
-        chipCounts.value = res?.counts || {}
+        if (isLatest()) chipCounts.value = res?.counts || {}
       } catch {
         /* 计数失败不影响列表，保留上一次的数字 */
       }
     }
 
     async function load() {
+      const isLatest = latestList()
       loading.value = true
       try {
         const res = await notificationsApi.list(listParams())
+        if (!isLatest()) return
         list.value = res?.items || []
         total.value = Number(res?.total || 0)
       } catch (e) {
         ElMessage.error(e?.message || t('notifications.loadFailed'))
       } finally {
-        loading.value = false
+        if (isLatest()) loading.value = false
       }
       loadChipCounts()
     }
@@ -343,11 +350,14 @@ export default defineComponent({
       return ''
     }
 
-    /** 打开详情/跳转即视为已读：读掉并把该行从视图移除（本页只列未读） */
+    /** 读掉并把该行从视图移除（本页只列未读） */
     function dropRowAsRead(row) {
       row.is_read = 1
-      list.value = list.value.filter((r) => r.id !== row.id)
-      total.value = Math.max(0, total.value - 1)
+      // 等任务期间列表可能已换了筛选 / 翻了页，不在当前列表里就不动总数
+      if (list.value.some((r) => r.id === row.id)) {
+        list.value = list.value.filter((r) => r.id !== row.id)
+        total.value = Math.max(0, total.value - 1)
+      }
       loadChipCounts()
     }
 
@@ -357,6 +367,21 @@ export default defineComponent({
           .then(() => dropRowAsRead(row))
           .catch(() => {})
       }
+    }
+
+    // 弹窗里要处理的通知：真正处理成功才读掉。打开就读掉的话，看一眼没处理的请求会从列表里消失
+    let dialogRow = null
+    let disposed = false
+    onBeforeUnmount(() => { disposed = true })
+
+    /** 弹窗里处理完一次。带 task 的是进了任务队列：等它成功再读掉，失败 / 结果不确定的留在未读里 */
+    async function onDialogDone(task) {
+      const row = dialogRow
+      if (task?.id) {
+        const done = await waitTask(task.id, { isAlive: () => !disposed })
+        if (done?.status !== 'success' || done?.result?.submit_uncertain) return
+      }
+      autoMarkRead(row)
     }
 
     function onViewDetail(row) {
@@ -373,7 +398,7 @@ export default defineComponent({
         yahooReqItemName.value = row.item_name || ''
         yahooReqBulkId.value = bid
         yahooReqVisible.value = true
-        autoMarkRead(row)
+        dialogRow = row
         return
       }
       if (row?.kind === 'BundleRequestCreated') {
@@ -386,7 +411,7 @@ export default defineComponent({
         bundleDialogAccountId.value = row.account_id || null
         bundleDialogNotificationId.value = row.id || null
         bundleDialogVisible.value = true
-        autoMarkRead(row)
+        dialogRow = row
         return
       }
       if (row?.kind === 'Yahoo:osums' || row?.kind === 'Yahoo:iobbu') {
@@ -404,7 +429,7 @@ export default defineComponent({
         commentDialogItemName.value = row.item_name || ''
         commentDialogAccountId.value = row.account_id || null
         commentDialogVisible.value = true
-        autoMarkRead(row)
+        dialogRow = row
         return
       }
       if (row?.kind === 'DesiredPriceOfferCreated') {
@@ -418,7 +443,7 @@ export default defineComponent({
         desiredPriceDialogAccountId.value = row.account_id || null
         desiredPriceDialogNotificationId.value = row.id || null
         desiredPriceDialogVisible.value = true
-        autoMarkRead(row)
+        dialogRow = row
         return
       }
       ElMessage.info(t('notifications.detailNotReady', { kind: row.kind }))
@@ -608,6 +633,7 @@ export default defineComponent({
       dropRowAsRead,
       autoMarkRead,
       onViewDetail,
+      onDialogDone,
       onMarkRead,
       onMarkAllRead,
       onOpenTarget,

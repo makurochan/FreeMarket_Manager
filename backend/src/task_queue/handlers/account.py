@@ -51,4 +51,9 @@ async def handle_sync_account_data(task: Dict[str, Any]) -> Dict[str, Any]:
         errs = result.get("errors") or {}
         detail = "；".join(f"{k}: {v}" for k, v in list(errs.items())[:5])
         raise RuntimeError(f"同步数据全部失败：{detail}")
+    if result.get("errors"):
+        result["partial_failed"] = True
+        result["partial_failed_message"] = "同步数据部分失败：" + "；".join(
+            f"{k}: {v}" for k, v in result["errors"].items()
+        )
     return result

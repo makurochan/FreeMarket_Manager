@@ -176,20 +176,28 @@ def _refresh_token(row: YahooAppTokenModel) -> str:
         raise YahooAppTokenMissing(
             "雅虎 App 令牌已过期，且没有 refresh_token 可用于续期，请重新抓包填写"
         )
-    resp = requests.post(
-        YCONNECT_TOKEN_URL,
-        data={
-            "grant_type": "refresh_token",
-            "refresh_token": refresh,
-            "client_id": YCONNECT_CLIENT_ID,
-            "sdk": YCONNECT_SDK_VERSION,
-        },
-        headers={
-            "X-Yahoo-YConnect-Client-ID": YCONNECT_CLIENT_ID,
-            "User-Agent": APP_USER_AGENT,
-        },
-        timeout=_HTTP_TIMEOUT_SEC,
-    )
+    try:
+        resp = requests.post(
+            YCONNECT_TOKEN_URL,
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+                "client_id": YCONNECT_CLIENT_ID,
+                "sdk": YCONNECT_SDK_VERSION,
+            },
+            headers={
+                "X-Yahoo-YConnect-Client-ID": YCONNECT_CLIENT_ID,
+                "User-Agent": APP_USER_AGENT,
+            },
+            timeout=_HTTP_TIMEOUT_SEC,
+        )
+    except requests.RequestException as exc:
+        raise YahooAppApiError(f"刷新雅虎 App 令牌时连接失败（{type(exc).__name__}），请稍后重试") from exc
+    if resp.status_code >= 500:
+        raise YahooAppApiError(
+            f"刷新雅虎 App 令牌失败：雅虎服务暂时不可用（HTTP {resp.status_code}），请稍后重试",
+            status=resp.status_code, body=(resp.text or "")[:300],
+        )
     if resp.status_code != 200:
         raise YahooAppTokenMissing(
             f"刷新雅虎 App 令牌失败（HTTP {resp.status_code}），refresh_token 可能已失效，请重新抓包",

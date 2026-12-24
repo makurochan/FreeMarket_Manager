@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable, Dict
 
 from .. import progress
+from ._outcome import check_accounts
 
 
 async def _serial(account_id: int, fn: Callable[[], Awaitable[Dict[str, Any]]]) -> Dict[str, Any]:
@@ -45,22 +46,28 @@ async def handle_sync(task: Dict[str, Any]) -> Dict[str, Any]:
             result = await sync_notifications_core(progress_job_id=jid)
     finally:
         lock_end(token)
+    return check_accounts(result, "通知同步")
 
-    fail = int(result.get("fail_count") or 0)
-    if fail:
-        detail = "；".join(
-            f"账号#{a.get('account_id')}：{a.get('error')}"
-            for a in result.get("accounts") or [] if a.get("error")
-        )
-        if fail >= int(result.get("account_count") or 0):
-            raise RuntimeError(f"通知同步全部失败：{detail}")
-        result["partial_failed"] = True
-        result["partial_failed_message"] = f"{fail} 个账号同步失败：{detail}"
+
+_STATE_ZH = {"ACCEPTED": "已同意", "REJECTED": "已拒绝", "EXPIRED": "已过期"}
+
+
+def _require_state(result: Dict[str, Any], action: str) -> Dict[str, Any]:
+    """页面上的结局与所选动作不符（对方撤回 / 过期 / 已被另一种方式处理）→ 任务落失败。"""
+    wanted = "ACCEPTED" if action.lower() == "accept" else "REJECTED"
+    state = result.get("state")
+    if not result.get("submit_uncertain") and state != wanted:
+        shown = result.get("skipped_reason") or _STATE_ZH.get(str(state), state)
+        raise RuntimeError(f"未按所选执行：煤炉页面显示这条请求「{shown}」")
     return result
 
 
 async def handle_price_offer(task: Dict[str, Any]) -> Dict[str, Any]:
-    """同意 / 拒绝某一条降价请求。"""
+    """同意 / 拒绝某一条降价请求。
+
+    页面上这条已是别的结局（对方撤回 / 过期 / 已被另一种方式处理）时没有执行所选动作：
+    本地状态已按页面更正，但任务要落失败，不能显示成「同意成功」。
+    """
     from ...use_mercari.get_notifications.desired_price.desired_price_decide import (
         decide_desired_price,
     )
@@ -71,10 +78,11 @@ async def handle_price_offer(task: Dict[str, Any]) -> Dict[str, Any]:
     offer_key = _required(payload, "offer_key", "降价请求")
     action = _required(payload, "action", "降价请求")
     async with progress.bridge(task["id"], "sync") as jid:
-        return await _serial(aid, lambda: decide_desired_price(
+        result = await _serial(aid, lambda: decide_desired_price(
             item_id=item_id, account_id=aid, action=action,
             offer_key=offer_key, progress_job_id=jid,
         ))
+    return _require_state(result, action)
 
 
 async def handle_bundle(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -95,9 +103,10 @@ async def handle_bundle(task: Dict[str, Any]) -> Dict[str, Any]:
     if action == "accept" and missing:
         raise ValueError(f"承诺前必须填写以下字段: {', '.join(missing)}")
     async with progress.bridge(task["id"], "sync") as jid:
-        return await _serial(aid, lambda: decide_bundle_purchase(
+        result = await _serial(aid, lambda: decide_bundle_purchase(
             bundle_id=bundle_id, account_id=aid, action=action, progress_job_id=jid, **shipping,
         ))
+    return _require_state(result, action)
 
 
 def _comment_result(result: Dict[str, Any]) -> Dict[str, Any]:

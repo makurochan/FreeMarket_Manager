@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,9 @@ _COMPLETION_MARKERS: Tuple[str, ...] = ("受取評価", "取引完了")
 
 #: SQL 侧的粗筛（把候选缩到几条），严格判定仍在 Python 里做
 _COMPLETION_LIKE = "%受取評価%"
+
+#: 从结算快照（settlement_records.orders_json）里取订单号
+_SNAPSHOT_ORDER_NO_RE = re.compile(r'"order_no": "([^"]+)"')
 
 
 def _is_completion_text(text: str) -> bool:
@@ -57,16 +61,19 @@ def _notice_text(message: Any, args_json: Any) -> str:
     return "\n".join(parts)
 
 
-def completed_item_ids() -> Dict[str, Optional[int]]:
-    """已入库的雅虎通知里判定为「交易完成」的 商品ID → 通知时间（毫秒，可能为空）。"""
+def completed_item_ids(item_id: Optional[str] = None) -> Dict[str, Optional[int]]:
+    """已入库的雅虎通知里判定为「交易完成」的 商品ID → 通知时间（毫秒，可能为空）。
+
+    ``item_id`` 只查这一件。"""
     from ...db_manage.database import DatabaseManager
 
+    only = " AND TRIM([item_id]) = ?" if item_id else ""
     rows = DatabaseManager().execute_query(
         "SELECT [item_id], [mercari_created], [message], [args_json] FROM [notifications] "
         "WHERE TRIM(IFNULL([platform], '')) = 'yahoo' "
         "AND IFNULL(TRIM([item_id]), '') != '' "
-        "AND (IFNULL([message], '') LIKE ? OR IFNULL([args_json], '') LIKE ?)",
-        (_COMPLETION_LIKE, _COMPLETION_LIKE),
+        "AND (IFNULL([message], '') LIKE ? OR IFNULL([args_json], '') LIKE ?)" + only,
+        (_COMPLETION_LIKE, _COMPLETION_LIKE) + ((str(item_id).strip(),) if item_id else ()),
     ) or []
 
     out: Dict[str, Optional[int]] = {}
@@ -150,6 +157,32 @@ async def refresh_orders_for_completion(
     return out
 
 
+def _load_settled() -> Tuple[Set[str], List[Tuple[int, int]]]:
+    """``(结算快照里出现过的订单号, 没有逐单快照的早期结算区间)``。一次读出，别逐单去扫快照。"""
+    from ...db_manage.database import DatabaseManager
+
+    order_nos: Set[str] = set()
+    ranges: List[Tuple[int, int]] = []
+    for start, end, raw in DatabaseManager().execute_query(
+        "SELECT [start_date], [end_date], [orders_json] FROM [settlement_records]"
+    ) or []:
+        if raw is None:
+            ranges.append((int(start or 0), int(end or 0)))
+        else:
+            order_nos.update(_SNAPSHOT_ORDER_NO_RE.findall(str(raw)))
+    return order_nos, ranges
+
+
+def _maybe_already_settled(order: Any, settled: Tuple[Set[str], List[Tuple[int, int]]]) -> bool:
+    """这单是否（可能）已经按现在的归期结过账：结过的不能再改完成时间，否则会漂进下一期重复分账。"""
+    order_nos, ranges = settled
+    if str(order.order_no or "").strip() in order_nos:
+        return True
+    # 早期结算记录没有逐单快照：落在其区间里就当已结
+    ts = int(order.order_updated_at or order.purchase_time or order.order_date or 0)
+    return any(start <= ts <= end for start, end in ranges)
+
+
 def apply_yahoo_receipt_notices() -> Dict[str, Any]:
     """把收到「受取評価 → 取引完了」通知的雅虎订单置为已完成。
 
@@ -168,6 +201,7 @@ def apply_yahoo_receipt_notices() -> Dict[str, Any]:
         return stats
 
     settled = set(OrderModel._STATUSES_SKIP_BATCH_INFO)
+    settled_periods = None  # 有要补时间的旧单才读
     for order_no, created_ms in targets.items():
         rows = OrderModel.find_all(where="[order_no] = ?", params=(order_no,), limit=1)
         if not rows:
@@ -176,7 +210,15 @@ def apply_yahoo_receipt_notices() -> Dict[str, Any]:
         platform = (str(getattr(order, "platform", "") or "").strip().lower() or "mercari")
         if platform != "yahoo":
             continue
-        if str(getattr(order, "status", "") or "") in settled:
+        status = str(getattr(order, "status", "") or "")
+        if status in settled:
+            # 先被「刷新」读成已完成的旧单没有完成时间（现在刷新时会写），这里用通知时间补上
+            if status == "done" and created_ms and not getattr(order, "completed_at", None):
+                if settled_periods is None:
+                    settled_periods = _load_settled()
+                if not _maybe_already_settled(order, settled_periods):
+                    order.completed_at = int(created_ms // 1000)
+                    order.save()
             continue
         order.status = "done"
         # completed_at 口径与煤炉一致：状态变 done 的那一刻，写一次不覆盖。

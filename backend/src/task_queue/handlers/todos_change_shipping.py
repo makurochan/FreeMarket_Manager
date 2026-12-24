@@ -8,10 +8,27 @@
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict
 
 from .. import progress
 from .todos import _close_todo_browser
+
+
+def _record_new_shipping(order_no: str, payload: Dict[str, Any]) -> None:
+    """重新出码成功后，把新尺寸记为订单的寄件方式名，包材改成这次选的（见发货向导）。"""
+    from ...use_web.orders.units.orders_models import OrderPackagingWaiveBody, OrderShipMethodBody
+    from ...use_web.orders.units.orders_outbound.manual import set_order_ship_method, waive_order_packaging
+    from ...use_web.system.cost_expenses.units.cost_expenses_crud import set_ship_packaging
+    from ...use_web.system.cost_expenses.units.cost_expenses_models import ShipPackagingBody
+
+    set_order_ship_method(OrderShipMethodBody(order_no=order_no, name=str(payload.get("class_text") or "")))
+    packaging = payload.get("packaging")
+    if not isinstance(packaging, dict):
+        return
+    set_ship_packaging(ShipPackagingBody(order_no=order_no, items=packaging.get("items") or []))
+    if packaging.get("none"):
+        waive_order_packaging(OrderPackagingWaiveBody(order_no=order_no))
 
 
 async def handle_change_shipping(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -53,7 +70,7 @@ async def handle_change_shipping(task: Dict[str, Any]) -> Dict[str, Any]:
 
     try:
         async with progress.bridge(task["id"], "sync") as jid:
-            return await run_mercari_serial_async(
+            result = await run_mercari_serial_async(
                 queue_key,
                 lambda: change_shipping_after_qr(
                     todo_id,
@@ -65,3 +82,13 @@ async def handle_change_shipping(task: Dict[str, Any]) -> Dict[str, Any]:
             )
     finally:
         await _close_todo_browser(aid)
+    try:
+        await asyncio.to_thread(_record_new_shipping, str(getattr(todo, "item_id", "") or "").strip(), payload)
+    except Exception as exc:  # noqa: BLE001 码已重新发行，记账失败只提示，不能让人以为没换成
+        reason = getattr(exc, "detail", None) or exc
+        result = {
+            **(result or {}),
+            "partial_failed": True,
+            "partial_failed_message": f"已重新出码，但订单的寄件方式 / 包材没更新：{reason}",
+        }
+    return result

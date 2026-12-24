@@ -53,7 +53,10 @@ async def refresh_order_info(data: RefreshOrderInfoBody):
         from .....use_yahoo.orders import refresh_yahoo_order
 
         try:
-            data_out = await refresh_yahoo_order(int(aid), order_no)
+            data_out = await run_mercari_serial_async(
+                queue_key_for_mercari_account(int(aid)),
+                lambda: refresh_yahoo_order(int(aid), order_no),
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001

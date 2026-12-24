@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Awaitable, Dict, List
+from typing import Any, Awaitable, Dict, List, Optional, Sequence
 
 from . import revise_fields as rf
 
@@ -58,6 +58,24 @@ async def relink_after_revise(sync_coro: Awaitable[Dict[str, Any]], expected_id:
             "expected_inventory_id": int(expected_id),
             "warning": f"修改已提交，但重新关联库存失败：{str(exc)[:300]}",
         }
+
+
+def prepare_revise_images(image_urls: Sequence[str], mgmt_inventory_id: Optional[int]) -> List[str]:
+    """打开浏览器前把图片全部落成本地文件（并重嵌暗码）：凑不齐就整件放弃，不能删了旧图才发现。
+    同步的下载 + PIL，异步调用方放线程里跑。"""
+    local: List[str] = []
+    for u in image_urls:
+        lp = rf.resolve_revise_image(str(u or "").strip())
+        if not lp:
+            rf.cleanup_temp_images(local)
+            raise ValueError(f"图片无法读取：{u}")
+        local.append(lp)
+    if mgmt_inventory_id is None:
+        return local
+    try:
+        return embed_mgmt_images(local, int(mgmt_inventory_id))
+    finally:
+        rf.cleanup_temp_images(local)
 
 
 def embed_mgmt_images(local_images: List[str], inventory_id: int) -> List[str]:

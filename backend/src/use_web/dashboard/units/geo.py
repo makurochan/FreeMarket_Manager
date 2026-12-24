@@ -114,7 +114,7 @@ def build_geo(rng: Dict[str, int]) -> Dict[str, Any]:
 def geo_boundary(map_key: str, request: Request):
     """地图边界 GeoJSON（``jp`` / ``muni-all`` / ``muni-<两位县代码>``），原文透传，不经 JSON 反序列化。
 
-    后端没挂全局 GZip 中间件，``muni-all`` 约 2.2MB，这里按 ``Accept-Encoding`` 单独压缩（约 1/4）。
+    ``muni-all`` 约 2.2MB，这里在线程里自己压（约 1/4）；全局 GZip 中间件见到已压缩的会放行。
     """
     text = get_geojson(map_key)
     if text is None:

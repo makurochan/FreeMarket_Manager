@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import Counter
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from ..db_manage.database import DatabaseManager
@@ -380,21 +381,19 @@ def _set_counted_flag(
     db: DatabaseManager,
     item_id: str,
     flag: int,
-    inv_ids: Optional[Iterable[int]] = None,
+    inv_counts: Optional[Counter] = None,
 ) -> None:
-    """按 on_sale_items.item_id 设置 counted_on_sale 标记，并同步记录实际被计入的库存 id。
+    """按 on_sale_items.item_id 设置 counted_on_sale 标记，并同步记录实际被计入的库存与件数。
 
-    flag=1 时把 ``inv_ids`` 写入 counted_inventory_ids（JSON 数组），供换绑/解绑时把 -1
-    精确退回「当初 +1 的那些库存」；flag=0 时清空记录。
+    flag=1 时把 ``inv_counts`` 写入 counted_inventory_ids（JSON 数组，计入几件 id 就重复几次，
+    与 image_mgmt_ids 同形），供换绑/解绑时把件数精确退回「当初计入的那些库存」；flag=0 时清空记录。
     """
     iid = str(item_id or "").strip()
     if not iid:
         return
     ids_json: Optional[str] = None
-    if int(flag) and inv_ids:
-        ids = sorted({int(i) for i in inv_ids})
-        if ids:
-            ids_json = json.dumps(ids)
+    if int(flag) and inv_counts:
+        ids_json = json.dumps(sorted(inv_counts.elements()))
     db.execute_update(
         "UPDATE [on_sale_items] SET [counted_on_sale] = ?, [counted_inventory_ids] = ? "
         "WHERE TRIM([item_id]) = TRIM(?)",
@@ -402,8 +401,8 @@ def _set_counted_flag(
     )
 
 
-def _parse_counted_inventory_ids(raw: object) -> Optional[Set[int]]:
-    """解析 on_sale_items.counted_inventory_ids（JSON 数组）→ 库存 id 集合。
+def _parse_counted_inventory_ids(raw: object) -> Optional[Counter]:
+    """解析 on_sale_items.counted_inventory_ids（JSON 数组）→ ``{库存 id: 计入件数}``。
 
     NULL/空串/不可解析/空数组 均视为 None（旧数据无记录，调用方回退按当前绑定处理）。
     """
@@ -418,15 +417,60 @@ def _parse_counted_inventory_ids(raw: object) -> Optional[Set[int]]:
         return None
     if not isinstance(parsed, list):
         return None
-    out: Set[int] = set()
+    out: Counter = Counter()
     for v in parsed:
         try:
             i = int(v)
         except (TypeError, ValueError):
             continue
         if i > 0:
-            out.add(i)
+            out[i] += 1
     return out or None
+
+
+def _listing_unit_counts(
+    bound: Set[int], image_ids_raw: object, recorded: Optional[Counter] = None, description: object = None
+) -> Counter:
+    """这条挂牌在各绑定库存上各占几件在售：``{库存 id: 件数}``，至少 1。
+
+    专用出品一条挂牌可含 N 件，件数存在 image_mgmt_ids 里（id 重复 N 次，见 image_mgmt_ids.py）。
+    老挂牌没有件数码，件数写在说明末行暗号里（``番号*N``），由 ``description`` 解出。
+    存的若是已合并的旧番号，先换成合并目标再数。
+
+    ``recorded``（已计入的件数）只会往上补、不往下减：图片只认出まとめ的一部分时，同条码合并会把
+    两件并成同一个 id，此时图片数出来的比实际少，照减会让还挂着的货变成可上架。挂牌结束时按记录全额退回。
+    """
+    from .mgmt_id_cipher import parse_trailing_cipher_mgmt_tokens
+    from .get_order.description_mgmt_ids import (
+        _resolve_inventory_id,
+        parse_order_description_outbound_tokens_with_quantity,
+    )
+
+    def on_bound(raw: Counter) -> Counter:
+        out: Counter = Counter()
+        for raw_id, n in raw.items():
+            inv_id = raw_id if raw_id in bound else _resolve_inventory_id(raw_id)
+            if inv_id in bound:
+                out[int(inv_id)] += n
+        return out
+
+    try:
+        vals = [int(v) for v in json.loads(str(image_ids_raw))] if image_ids_raw else []
+    except (TypeError, ValueError):
+        vals = []
+    by_image = on_bound(Counter(vals)) if len(vals) > 1 else Counter()
+    text: Counter = Counter()
+    for kind, val, qty in parse_order_description_outbound_tokens_with_quantity(str(description or "")):
+        if kind == "mgmt_id":
+            text[int(val)] = max(text[int(val)], int(qty))  # 同一番号可能明文与暗号各写一遍，不相加
+    # 末行暗号里同一番号重复写 N 遍也是 N 件
+    cipher: Counter = Counter()
+    for val, qty in parse_trailing_cipher_mgmt_tokens(str(description or "")):
+        cipher[int(val)] += int(qty)
+    text |= cipher
+    by_text = on_bound(text) if any(n > 1 for n in text.values()) else Counter()
+    kept = recorded or Counter()
+    return Counter({i: max(1, by_image[i], by_text[i], kept[i]) for i in bound})
 
 
 def _bound_inventory_map(db: DatabaseManager) -> Dict[str, Set[int]]:
@@ -458,9 +502,9 @@ def _load_listing_states(
     db: DatabaseManager, item_ids: Iterable[str]
 ) -> Dict[str, Dict[str, object]]:
     """按 item_id 读取 on_sale_items 的 status / is_delete / counted_on_sale /
-    counted_inventory_ids（未软删的最新一条）。
+    counted_inventory_ids / image_mgmt_ids / listing_description（未软删的最新一条）。
 
-    返回 {规范化键: {item_id, status, is_delete, counted, counted_inv}}。同一商品多键都会指向同一状态。
+    返回 {规范化键: {item_id, status, is_delete, counted, counted_inv, image_ids_raw, description}}。同一商品多键都会指向同一状态。
     """
     cleaned: List[str] = []
     seen: Set[str] = set()
@@ -475,7 +519,7 @@ def _load_listing_states(
     rows = db.execute_query(
         f"""
         SELECT [item_id], [status], COALESCE([is_delete], 0), COALESCE([counted_on_sale], 0),
-               [counted_inventory_ids]
+               [counted_inventory_ids], [image_mgmt_ids], [listing_description]
         FROM [on_sale_items]
         WHERE TRIM([item_id]) IN ({ph})
         ORDER BY [id] DESC
@@ -483,13 +527,15 @@ def _load_listing_states(
         tuple(cleaned),
     )
     out: Dict[str, Dict[str, object]] = {}
-    for item_id, status, is_delete, counted, counted_inv_raw in rows or []:
+    for item_id, status, is_delete, counted, counted_inv_raw, image_ids_raw, description in rows or []:
         state = {
             "item_id": str(item_id or "").strip(),
             "status": (str(status or "").strip() or None),
             "is_delete": int(is_delete or 0),
             "counted": int(counted or 0),
             "counted_inv": _parse_counted_inventory_ids(counted_inv_raw),
+            "image_ids_raw": image_ids_raw,
+            "description": description,
         }
         for key in _norm_keys(str(item_id or "")):
             out.setdefault(key, state)
@@ -500,13 +546,14 @@ def reconcile_listing_counts(item_ids: Iterable[str]) -> Dict[str, int]:
     """对给定煤炉商品 ID 集合，依据 on_sale_items 当前状态与绑定库存，对齐「在售」计数（库存不变）。
 
     幂等：凭 on_sale_items.counted_on_sale 标记，仅在「应计入」状态翻转时增减在售；
-    counted_inventory_ids 记录「实际被 +1 的库存」，保证 -1 精确退回原库存。
+    counted_inventory_ids 记录「实际被计入的库存与件数」，保证退回时精确落回原库存。
+    一条挂牌含 N 件（专用出品）时按 N 件计，件数见 ``_listing_unit_counts``；一般为 1。
       · counted 0 → 应计入(未软删 + status∈on_sale/stop + 已绑定存在库存)：上架 → 每个绑定库存
-        在售 +1，标记=1 并记录被计入的库存 id
-      · counted 1 → 不应计入(软删/下架/售出从在售消失，或解绑)：按记录退回 在售 -1（旧数据无
-        记录时回退按当前绑定），标记=0 并清空记录
-      · counted 1 且仍应计入，但记录与当前绑定不一致（说明被编辑改指向其他库存，换绑）：
-        把在售名额从旧库存挪到新库存（旧 -1 / 新 +1，+1 不核销出品预扣减），更新记录
+        在售 +件数，标记=1 并记录被计入的库存 id
+      · counted 1 → 不应计入(软删/下架/售出从在售消失，或解绑)：按记录退回 在售（旧数据无
+        记录时回退按当前绑定各 1 件），标记=0 并清空记录
+      · counted 1 且仍应计入，但记录与当前应计的不一致（换绑到其他库存，或以前只按 1 件计的
+        多件挂牌）：逐库存补差额（增加的部分不核销出品预扣减），更新记录
       · 其余（暂停/恢复、未绑定、状态不变）：不动
 
     库存 quantity 不在此变动（仅入库/出库改变）；可上架由 _adjust_on_sale 同步重算。
@@ -543,37 +590,40 @@ def reconcile_listing_counts(item_ids: Iterable[str]) -> Dict[str, int]:
             and bool(bound)
         )
 
-        recorded = state.get("counted_inv")  # 实际被 +1 的库存记录；None=旧数据无记录
+        recorded = state.get("counted_inv")  # 实际被计入的库存与件数；None=旧数据无记录
 
         if should_count and counted == 0:
-            # 上架：每个绑定库存 在售 +1（库存不变），并记录实际被计入的库存
-            for inv_id in bound:
-                _adjust_on_sale(db, inv_id, +1)
-            _set_counted_flag(db, iid, 1, bound)
-            stats["listed_inc"] += len(bound)
+            # 上架：每个绑定库存 在售 +件数（库存不变），并记录实际被计入的库存
+            units = _listing_unit_counts(bound, state.get("image_ids_raw"), description=state.get("description"))
+            for inv_id, n in units.items():
+                _adjust_on_sale(db, inv_id, +n)
+                stats["listed_inc"] += n
+            _set_counted_flag(db, iid, 1, units)
         elif not should_count and counted == 1:
-            # 退出在售（下架/售出/解绑）：按记录把 -1 退回「当初 +1 的库存」（库存不变；
+            # 退出在售（下架/售出/解绑）：按记录把件数退回「当初计入的库存」（库存不变；
             # 待出由订单派生）。解绑到空时 bound 为空，凭记录仍能正确退回；旧数据无记录
-            # 时回退按当前绑定处理（历史行为）。
-            targets = recorded if recorded is not None else bound
-            for inv_id in targets:
-                _adjust_on_sale(db, inv_id, -1)
-                stats["listed_dec"] += 1
+            # 时回退按当前绑定各 1 件处理（历史行为）。
+            targets = recorded if recorded is not None else Counter(bound)
+            for inv_id, n in targets.items():
+                _adjust_on_sale(db, inv_id, -n)
+                stats["listed_dec"] += n
             _set_counted_flag(db, iid, 0)
         elif should_count and counted == 1:
-            if recorded is None:
-                # 旧数据补录：不增减在售，仅把当前绑定回填为「已计入」记录
-                _set_counted_flag(db, iid, 1, bound)
-            elif recorded != bound:
-                # 换绑（说明被编辑改指向其他库存）：把在售名额从旧库存挪到新库存。
-                # 非新挂牌，+1 不核销出品预扣减/未同步补挂台账（consume=False）。
-                for inv_id in recorded - bound:
-                    _adjust_on_sale(db, inv_id, -1)
-                    stats["listed_dec"] += 1
-                for inv_id in bound - recorded:
-                    _adjust_on_sale(db, inv_id, +1, consume=False)
-                    stats["listed_inc"] += 1
-                _set_counted_flag(db, iid, 1, bound)
+            units = _listing_unit_counts(
+                bound, state.get("image_ids_raw"), recorded, description=state.get("description")
+            )
+            # 旧数据无记录：当初是按当前绑定各 +1 计的
+            before = recorded if recorded is not None else Counter(bound)
+            if recorded is None or before != units:
+                # 换绑，或多件挂牌以前只计了 1 件：逐库存补差额。
+                # 非新挂牌，增加的部分不核销出品预扣减/未同步补挂台账（consume=False）。
+                for inv_id in before.keys() | units.keys():
+                    delta = units[inv_id] - before[inv_id]
+                    if delta == 0:
+                        continue
+                    _adjust_on_sale(db, inv_id, delta, consume=False)
+                    stats["listed_inc" if delta > 0 else "listed_dec"] += abs(delta)
+                _set_counted_flag(db, iid, 1, units)
         # 其余情形：暂停/恢复（counted 保持 1）、未绑定（counted 保持 0）等，不动
 
     if stats["listed_inc"] or stats["listed_dec"]:

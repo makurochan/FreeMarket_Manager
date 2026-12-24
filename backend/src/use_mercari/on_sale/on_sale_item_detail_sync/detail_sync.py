@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any, Dict, List, Optional
 from ....db_manage.database import DatabaseManager
 from ...get_order.description_mgmt_ids import _extract_bundle_product_titles, _inventory_id_by_barcode, _resolve_inventory_id, _resolve_inventory_id_by_bundle_title
@@ -11,6 +12,72 @@ from ...image_mgmt_ids import is_photo_bundle, listing_image_ids, uncovered_bund
 from ...mgmt_id_cipher import MGMT_BINARY_ALPHABET, MGMT_CIPHER_ALPHABET, get_cipher_mode
 from ...sync.sync_progress import make_sync_reporter
 from .parsing import _is_matome_listing_bundle_by_title_and_description, _join_mercari_item_ids, _mercari_response_ok, _normalize_mercari_item_id, _on_sale_quantity_from_status, _persist_listing_description_for_item, _split_mercari_item_ids, extract_detail_extras, extract_mgmt_barcode_hints, extract_shipping_duration, extract_shipping_payer, parse_listing_description_tokens_with_quantity, resolve_inventory_id_from_listing_description
+
+
+# 绑定是「读出库存行的商品 ID 串 → 改完写回」。详情 / 在售同步都在线程里跑、两条平台通道并行，
+# 同一件商品同时挂在两个平台时会互相覆盖对方刚写的 ID，所以整段串行。
+_BIND_LOCK = threading.Lock()
+
+
+def _bind_listing_to_inventory(mid_api: str, qty_by_inventory: Dict[int, int]) -> Dict[int, int]:
+    """把挂牌 ``mid_api`` 绑到这些库存上（并从没命中的库存上摘掉），对账后返回各库存的在售数。"""
+    db = DatabaseManager()
+    current_rows = db.execute_query(
+        """
+        SELECT [id], [mercari_item_id], [on_sale_quantity]
+        FROM [inventory]
+        WHERE TRIM(IFNULL([mercari_item_id], '')) != ''
+        """
+    )
+    matched_ids = set(int(i) for i in qty_by_inventory.keys())
+    for iid_raw, mids_raw, osq_raw in current_rows:
+        iid = int(iid_raw)
+        mids = _split_mercari_item_ids(mids_raw)
+        if not mids:
+            continue
+        if mid_api in mids and iid not in matched_ids:
+            # 同一煤炉商品上次关联但本次未命中的库存：仅移除该 mid，不破坏该库存绑定的其他 mid。
+            next_mids = [x for x in mids if x != mid_api]
+            next_mid_text = _join_mercari_item_ids(next_mids)
+            db.execute_update(
+                """
+                UPDATE [inventory]
+                SET [mercari_item_id] = ?
+                WHERE [id] = ?
+                """,
+                (next_mid_text, iid),
+            )
+    for iid, qty in qty_by_inventory.items():
+        row = db.execute_query(
+            "SELECT [mercari_item_id] FROM [inventory] WHERE [id] = ? LIMIT 1",
+            (int(iid),),
+        )
+        old_mids = _split_mercari_item_ids(row[0][0] if row else None)
+        if mid_api not in old_mids:
+            old_mids.append(mid_api)
+        merged_mid_text = _join_mercari_item_ids(old_mids)
+        db.execute_update(
+            """
+            UPDATE [inventory]
+            SET [mercari_item_id] = ?
+            WHERE [id] = ?
+            """,
+            (merged_mid_text, int(iid)),
+        )
+    # 绑定写入后，按事件模型对账「在售/库存」（幂等，凭 counted_on_sale）：
+    # 该 listing 首次绑定且在售 → 库存-1, 在售+1。详情返回的在售数量从库存行读取
+    # （已由 reconcile 维护），不再全量重算覆盖。
+    from ...inventory_counters import reconcile_listing_counts
+
+    reconcile_listing_counts([str(mid_api)])
+    recalc_by_inv: Dict[int, int] = {}
+    for inv_id_k in qty_by_inventory.keys():
+        row_q = db.execute_query(
+            "SELECT COALESCE([on_sale_quantity], 0) FROM [inventory] WHERE [id] = ? LIMIT 1",
+            (int(inv_id_k),),
+        )
+        recalc_by_inv[int(inv_id_k)] = int(row_q[0][0]) if row_q else 0
+    return recalc_by_inv
 
 
 def detail_sync_inventory_from_item_get_response(
@@ -186,63 +253,9 @@ def detail_sync_inventory_from_item_get_response(
         sync["message"] = "响应中缺少商品 id"
         return {"api": resp, "sync": sync}
 
-    db = DatabaseManager()
     try:
-        current_rows = db.execute_query(
-            """
-            SELECT [id], [mercari_item_id], [on_sale_quantity]
-            FROM [inventory]
-            WHERE TRIM(IFNULL([mercari_item_id], '')) != ''
-            """
-        )
-        matched_ids = set(int(i) for i in qty_by_inventory.keys())
-        for iid_raw, mids_raw, osq_raw in current_rows:
-            iid = int(iid_raw)
-            mids = _split_mercari_item_ids(mids_raw)
-            if not mids:
-                continue
-            if mid_api in mids and iid not in matched_ids:
-                # 同一煤炉商品上次关联但本次未命中的库存：仅移除该 mid，不破坏该库存绑定的其他 mid。
-                next_mids = [x for x in mids if x != mid_api]
-                next_mid_text = _join_mercari_item_ids(next_mids)
-                db.execute_update(
-                    """
-                    UPDATE [inventory]
-                    SET [mercari_item_id] = ?
-                    WHERE [id] = ?
-                    """,
-                    (next_mid_text, iid),
-                )
-        for iid, qty in qty_by_inventory.items():
-            row = db.execute_query(
-                "SELECT [mercari_item_id] FROM [inventory] WHERE [id] = ? LIMIT 1",
-                (int(iid),),
-            )
-            old_mids = _split_mercari_item_ids(row[0][0] if row else None)
-            if mid_api not in old_mids:
-                old_mids.append(mid_api)
-            merged_mid_text = _join_mercari_item_ids(old_mids)
-            db.execute_update(
-                """
-                UPDATE [inventory]
-                SET [mercari_item_id] = ?
-                WHERE [id] = ?
-                """,
-                (merged_mid_text, int(iid)),
-            )
-        # 绑定写入后，按事件模型对账「在售/库存」（幂等，凭 counted_on_sale）：
-        # 该 listing 首次绑定且在售 → 库存-1, 在售+1。详情返回的在售数量从库存行读取
-        # （已由 reconcile 维护），不再全量重算覆盖。
-        from ...inventory_counters import reconcile_listing_counts
-
-        reconcile_listing_counts([str(mid_api)])
-        recalc_by_inv: Dict[int, int] = {}
-        for inv_id_k in qty_by_inventory.keys():
-            row_q = db.execute_query(
-                "SELECT COALESCE([on_sale_quantity], 0) FROM [inventory] WHERE [id] = ? LIMIT 1",
-                (int(inv_id_k),),
-            )
-            recalc_by_inv[int(inv_id_k)] = int(row_q[0][0]) if row_q else 0
+        with _BIND_LOCK:
+            recalc_by_inv = _bind_listing_to_inventory(str(mid_api), qty_by_inventory)
     except Exception as exc:
         sync["message"] = f"写入库存失败: {exc}"
         return {"api": resp, "sync": sync}

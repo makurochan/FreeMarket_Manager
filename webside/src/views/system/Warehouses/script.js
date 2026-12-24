@@ -622,7 +622,10 @@ export default defineComponent({
     }
 
     async function removeWarehouseGroup(grp, options = {}) {
-      const shelves = [...(grp.shelves || [])]
+      // 仓库节点行放最后删：「在途仓」标记记在它上面，先删掉的话其余货架号会按普通仓处理，有库存就删不动
+      const shelves = [...(grp.shelves || [])].sort(
+        (a, b) => (rowType(a) === 'warehouse') - (rowType(b) === 'warehouse'),
+      )
       if (!shelves.length) return
       let removed = 0
       for (const row of shelves) {

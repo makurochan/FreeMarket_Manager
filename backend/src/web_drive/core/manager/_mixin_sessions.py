@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from ..interactive_tab_state import restore_tabs_to_context, save_snapshot_from_context
 from ..paths import profile_dir_for, profiles_root, validate_account_key
 from ._config import log, _DriveThreadState, force_headed_debug_enabled
+from ._mixin_lifecycle import driver_dead
 
 
 class _SessionsMixin:
@@ -39,7 +40,7 @@ class _SessionsMixin:
     @staticmethod
     def _is_context_alive(ctx: Any) -> bool:
         """用户手动关窗后 Playwright 上下文已关闭，但字典里可能仍留着引用。"""
-        if ctx is None:
+        if ctx is None or driver_dead(ctx):
             return False
         try:
             _ = list(ctx.pages)

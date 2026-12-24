@@ -404,7 +404,6 @@ def apply_cancellation_side_effects(order_no: str) -> None:
 def _mark_order_cancelled(item_id: str, report: Any) -> Optional[str]:
     """把订单（order_no == item_id）置为 ``cancelled``，并回吐已占用库存。
 
-    与「编辑订单」手动置 cancelled 的口径一致（见 orders_crud.update_order）：
     旧状态非 cancelled 时，先回吐已预扣/已出库占用的库存，再刷新待出库数量。
     改状态与回吐在同一个事务里：中间崩溃不会留下「已取消却没回吐」的订单。
     """

@@ -14,6 +14,7 @@ from .units.cost_expenses_crud import (
     create_cost_expense,
     delete_cost_expense,
     list_cost_expenses,
+    set_ship_packaging,
     update_cost_expense,
 )
 
@@ -24,6 +25,11 @@ router.add_api_route("", list_cost_expenses, methods=["GET"])
 router.add_api_route(
     "", create_cost_expense, methods=["POST"],
     dependencies=[Depends(require_feature("orders:packaging", "todos:ship", "system/cost-expenses:create"))],
+)
+# 待办发货向导记包材（整单设定，重复提交不会重复记）
+router.add_api_route(
+    "/ship-packaging", set_ship_packaging, methods=["POST"],
+    dependencies=[Depends(require_feature("orders:packaging", "todos:ship"))],
 )
 router.add_api_route(
     "/{cid}", update_cost_expense, methods=["PUT"],

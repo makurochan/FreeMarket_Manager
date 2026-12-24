@@ -376,12 +376,21 @@ def _spawn(target, *args) -> None:
     threading.Thread(target=runner, name="image-migration", daemon=True).start()
 
 
+def _reject_on_test_db() -> None:
+    """搬运会删掉搬走的那一份，而映射只写进当前库：在测试库里搬，正式库就找不到这些图了。"""
+    from ..db_manage.target_guard import is_running_on_mysql_test_db
+
+    if is_running_on_mysql_test_db():
+        raise ValueError("当前是测试库，图片文件与正式库共用，不能搬运；请切到正式库再操作")
+
+
 def start_to_host(activate: bool = True) -> Dict[str, Any]:
     """把本地历史图片搬到图床。``activate=True`` 时**先**把存储后端切到图床。
 
     先切后搬是有意的：切换只影响「新图片往哪写」，立刻生效且不需要重启；搬运期间产生的
     新图直接进图床，不会变成下一批积压。还没搬上去的老图没有映射行、继续走本地，全程可读。
     """
+    _reject_on_test_db()
     if not settings.is_configured():
         raise ValueError("图床连接信息不完整，请先填写并测试连接")
     # 先探一次：连不上就别开始搬，否则用户看到的是几千条一模一样的失败。
@@ -406,6 +415,7 @@ def start_to_host(activate: bool = True) -> Dict[str, Any]:
 
 def start_to_local(delete_remote: bool = False, activate: bool = True) -> Dict[str, Any]:
     """把图床上的图片全部拉回本地。``activate=True`` 时先把存储后端切回本地。"""
+    _reject_on_test_db()
     if not settings.is_configured():
         raise ValueError("图床连接信息不完整，无法回迁")
     ImageHostingClient().ping()

@@ -215,6 +215,20 @@ def parse_trade_page_text(text: str) -> Dict[str, Any]:
     }
 
 
+def _ensure_same_item(parsed: Dict[str, Any], page_url: str, item_id: str) -> None:
+    """读到的交易页必须就是目标订单的，对不上就抛错、不写库。
+
+    同一账号的操作共用一个标签页：读之前页面若被别的操作导航走，读到的是另一笔交易，
+    照写会把那一笔的状态 / 金额写到本单上（误判成取消还会回吐库存）。
+    优先比页面上的「商品ID」；页面没写才退而比地址。
+    """
+    seen = parsed.get("item_id")
+    same = (seen == item_id) if seen else (f"/item/{item_id}/" in (page_url or ""))
+    if same:
+        return
+    raise RuntimeError(f"打开的不是订单 {item_id} 的交易页（读到 {seen or page_url}），未改动订单")
+
+
 async def sync_yahoo_orders(
     account_id: int,
     progress_job_id: Optional[str] = None,
@@ -321,6 +335,12 @@ async def sync_yahoo_orders(
                 continue
 
             parsed = parse_trade_page_text(text)
+            try:
+                _ensure_same_item(parsed, page.url, iid)
+            except RuntimeError as exc:
+                stats["errors"].append({"item_id": iid, "error": str(exc)})
+                log.warning("[yahoo_orders] %s", exc)
+                continue
             if not parsed["status"]:
                 stats["skipped"] += 1
                 stats["errors"].append({"item_id": iid, "error": "交易状态无法识别，已跳过"})
@@ -424,6 +444,9 @@ async def refresh_yahoo_order(account_id: int, order_no: str) -> Dict[str, Any]:
     """重新读取单笔雅虎交易页并回写订单（订单列表每行的「刷新」）。
 
     商品标题/缩略图沿用已有订单行——交易页上没有列表卡片那份信息。
+
+    与同账号其它操作共用一个标签页，**调用方须已在该账号的串行队列里**
+    （本函数自己不排队：队列锁不可重入，发货 / 通知同步等流程是在队列内调它的）。
     """
     from ...db_manage.models.orders.order.model import OrderModel
     from ...use_mercari.get_order.description_mgmt_ids import sync_outbound_lines_for_order
@@ -448,6 +471,7 @@ async def refresh_yahoo_order(account_id: int, order_no: str) -> Dict[str, Any]:
         text = await page.inner_text("body")
 
         parsed = parse_trade_page_text(text)
+        _ensure_same_item(parsed, page.url, iid)
         if not parsed["status"]:
             raise RuntimeError("交易状态无法识别（页面结构可能已变更），未改动订单")
         # 兜底可能要跳去商品页，必须在浏览器还开着的时候做

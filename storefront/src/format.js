@@ -23,9 +23,10 @@ const CONDITION_LABELS = {
   almost_unused: '近乎全新',
   good: '无明显磨损',
   fair: '略有磨损',
-  used: '有磨损痕迹'
+  used: '有磨损痕迹',
+  bad: '有损坏'
 }
 
 export function conditionLabel(v) {
-  return CONDITION_LABELS[v] || ''
+  return CONDITION_LABELS[v] || v || ''
 }

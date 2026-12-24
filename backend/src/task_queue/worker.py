@@ -210,12 +210,20 @@ async def _loop(lane: str) -> None:
     log.info("[task_queue] worker[%s] 已停止", lane)
 
 
-def start_worker() -> None:
-    """启动各通道 worker，并把上次进程遗留的 running 任务标记为失败。"""
-    global _stopping
-    if any(not t.done() for t in _worker_tasks.values()):
-        return
-    _stopping = False
+#: system.db 里记着「任务队列上次跑在哪个库上」
+_KEY_LAST_DB = "task_queue_last_db"
+
+
+def settle_leftover_tasks() -> int:
+    """开始领任务之前收拾库里遗留的任务，返回被取消的排队任务数。启动与热切换都要调。
+
+    - ``running``：上次进程遗留，标记失败；
+    - ``pending``：**换过库才取消**。这个库若是别的库的副本 / 旧库，那些任务多半早在另一个库里执行过，
+      再跑一遍就是对真实账号重复出品、重复发货。没换库则照常继续排队。
+    """
+    from ..db_manage import db_settings
+    from ..db_manage.target_guard import running_identity
+
     try:
         orphans = store.recover_orphans()
         # 出品预扣减**不在重启时释放**：硬崩溃（断电/被杀）恰是最无法判定
@@ -228,6 +236,41 @@ def start_worker() -> None:
                 _reset_shipping_qr(t)
     except Exception:
         log.exception("[task_queue] 启动恢复失败（不阻断启动）")
+    current = running_identity()
+    last = db_settings.get_setting(_KEY_LAST_DB)
+    canceled = 0
+    if last and last != current:
+        canceled = store.cancel_all_pending("切换数据库后未自动执行，请核对后重试")
+    if last != current:
+        db_settings.set_setting(_KEY_LAST_DB, current)
+    return canceled
+
+
+async def _settle_then_resume() -> None:
+    """启动时没收拾成（数据库暂时连不上等）：隔几秒重试，成功后才放开领任务。"""
+    while not _stopping:
+        await asyncio.sleep(5.0)
+        try:
+            settle_leftover_tasks()
+        except Exception:
+            log.exception("[task_queue] 收拾遗留任务失败，稍后重试；期间不执行任务")
+            continue
+        resume_claiming()
+        return
+
+
+def start_worker() -> None:
+    """启动各通道 worker。遗留任务收拾好之前不领任务，宁可停着也不能误执行。"""
+    global _stopping
+    if any(not t.done() for t in _worker_tasks.values()):
+        return
+    _stopping = False
+    try:
+        settle_leftover_tasks()
+    except Exception:
+        log.exception("[task_queue] 收拾遗留任务失败，稍后重试；期间不执行任务")
+        pause_claiming()
+        _worker_tasks["_settle"] = asyncio.create_task(_settle_then_resume())
     for lane in registry.LANES:
         _worker_tasks[lane] = asyncio.create_task(_loop(lane))
 

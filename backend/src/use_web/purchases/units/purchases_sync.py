@@ -127,7 +127,7 @@ async def refresh_purchase_detail_core(item_id: str) -> Dict[str, Any]:
         DETAIL_TIMEOUT_SEC,
         fetch_purchase_detail_in_session,
     )
-    from ....use_mercari.get_purchases.purchase_detail import bump_detail_failure
+    from ....use_mercari.get_purchases.purchase_detail import mark_purchase_canceled
     from ....web_drive.core.mitm_session import mitm_automation_browser
     from ....use_mercari.get_order.get_in_progress_order.get_order_info import (
         TransactionCanceledSignal,
@@ -164,7 +164,7 @@ async def refresh_purchase_detail_core(item_id: str) -> Dict[str, Any]:
     try:
         return await run_mercari_serial_async(queue_key_for_mercari_account(aid), _body)
     except TransactionCanceledSignal:
-        bump_detail_failure(cid)
+        mark_purchase_canceled(cid)
         raise HTTPException(
-            status_code=409, detail="取引画面不可浏览（该交易可能已被取消）"
+            status_code=409, detail="取引画面不可浏览（该交易已被取消，已记为已取消）"
         ) from None

@@ -14,12 +14,12 @@ from ....inventory_barcode.decode import decode_image_robust
 from ....inventory_barcode.ocr_digits import ocr_barcode_digits
 
 
-async def scan_barcode(file: UploadFile = File(...)):
+def scan_barcode(file: UploadFile = File(...)):
     """
     接收前端上传的图像帧（JPEG/PNG），识别一维产品条形码并返回结果。
     """
     try:
-        contents = await file.read()
+        contents = file.file.read()
         img = Image.open(io.BytesIO(contents)).convert("RGB")
     except Exception:
         raise HTTPException(status_code=400, detail="无法解析图片，请重试")

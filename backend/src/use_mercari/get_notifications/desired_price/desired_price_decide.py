@@ -37,9 +37,9 @@ REJECT_BUTTON_SELECTOR = "[data-location='offer_list:desired_price:reject_button
 # accept 之后出现的二次确认弹窗按钮文案。
 # 实际页面: 「販売価格を変更しますか？」弹窗中的「価格を変更する」按钮。
 # 其余文案做兜底, 防止煤炉前端改文案。
+# 不能放「売る」: 列表每一行的按钮就叫这个, 弹窗还没渲染出来时会点到第一行上去。
 ACCEPT_CONFIRM_BUTTON_TEXTS: Sequence[str] = (
     "価格を変更する",
-    "売る",
     "承諾する",
     "確認する",
     "確認",
@@ -49,10 +49,9 @@ ACCEPT_CONFIRM_BUTTON_TEXTS: Sequence[str] = (
 # reject 之后出现的二次确认弹窗按钮文案。
 # 实际页面: 「依頼を断りますか？」弹窗中的「依頼を断る」按钮
 # (data-location='offer_list:offer_reject_dialog:reject_button')。
-# 其余文案做兜底, 防止煤炉前端改文案。
+# 其余文案做兜底, 防止煤炉前端改文案。「売らない」同上, 是行内按钮, 不能放。
 REJECT_CONFIRM_BUTTON_TEXTS: Sequence[str] = (
     "依頼を断る",
-    "売らない",
     "断る",
     "確認する",
     "確認",
@@ -81,7 +80,7 @@ NO_OFFER_TEXTS: Sequence[str] = (
 
 ELEMENT_TIMEOUT_MS = 15_000
 # 二次确认弹窗(「販売価格を変更しますか？」→「価格を変更する」)有时渲染慢,
-# 给充足时间;若未出现到时会优雅返回 None,不影响主流程。
+# 给充足时间;到时仍未出现返回 None,由 _shows_result 回读页面判断是否已生效。
 ACCEPT_CONFIRM_TIMEOUT_MS = 15_000
 # reject 二次确认弹窗(「依頼を断りますか？」→「依頼を断る」)同理。
 REJECT_CONFIRM_TIMEOUT_MS = 15_000
@@ -223,6 +222,17 @@ async def _try_click_confirm_dialog(
     return None
 
 
+async def _shows_result(page: Any, target: Dict[str, Any], texts: Sequence[str]) -> bool:
+    """没点到二次确认时回读页面: 目标那条(或整页已没有任何按钮时的提示)是否显示已处理。"""
+    try:
+        rows: List[str] = await page.evaluate(_OFFER_ROWS_JS, ACCEPT_WRAP_SELECTOR) or []
+    except Exception:
+        return False
+    if not rows:
+        return bool(await _any_text_present(page, texts))
+    return any(_hit(txt, texts) for txt in rows if _row_matches(txt, target))
+
+
 async def _close_browser_safely(mgr: EdgeWebDriveManager, main_key: str) -> None:
     try:
         await mgr.close_session(main_key, force=True)
@@ -282,6 +292,7 @@ async def decide_desired_price(
         clicked: List[str] = []
         skipped_reason: Optional[str] = None
         detected_state: Optional[str] = None
+        confirmed = True
         try:
             try:
                 await page.wait_for_load_state(
@@ -350,6 +361,8 @@ async def decide_desired_price(
                 )
                 if confirm_hit:
                     clicked.append(f"confirm:{confirm_hit}")
+                else:
+                    confirmed = await _shows_result(page, target, ALREADY_ACCEPTED_TEXTS)
             else:
                 report("click_reject", "正在点击「売らない」（拒绝降价）…")
                 await _click_nth(page, REJECT_BUTTON_SELECTOR, idx)
@@ -363,6 +376,8 @@ async def decide_desired_price(
                 )
                 if confirm_hit:
                     clicked.append(f"confirm:{confirm_hit}")
+                else:
+                    confirmed = await _shows_result(page, target, ALREADY_REJECTED_TEXTS)
 
             if not skipped_reason:
                 try:
@@ -374,6 +389,26 @@ async def decide_desired_price(
                 await asyncio.sleep(0.6)
         finally:
             await _close_browser_safely(mgr, key)
+
+    if not confirmed:
+        # 没点到二次确认、页面也没显示已处理: 不记账(记了就再也处理不了, 请求过期等于丢单),
+        # 留在待处理, 任务页显示「结果不确定」
+        log.warning(
+            "[desired_price_decide] 未确认 account_id=%s item_id=%s action=%s clicked=%s",
+            aid, iid, act, clicked,
+        )
+        report("done", "已点击，但没有等到二次确认，结果不确定，请刷新后核对")
+        return {
+            "account_id": int(aid),
+            "item_id": iid,
+            "action": act,
+            "offer_key": target["key"],
+            "clicked": clicked,
+            "state": PENDING,
+            "submit_uncertain": True,
+            "skipped": False,
+            "skipped_reason": None,
+        }
 
     if detected_state:
         new_state = detected_state

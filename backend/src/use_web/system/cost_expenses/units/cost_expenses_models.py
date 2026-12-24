@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """成本支出（包材/快递费）处理器：Pydantic 请求模型。"""
 
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel as PydanticModel
 
@@ -14,6 +14,17 @@ class CostExpenseCreate(PydanticModel):
     owner: Optional[str] = None
     order_no: Optional[str] = None
     record_time: Optional[int] = None
+
+
+class ShipPackagingItem(PydanticModel):
+    item_name: str
+    quantity: int
+    unit_price: int
+
+
+class ShipPackagingBody(PydanticModel):
+    order_no: str
+    items: List[ShipPackagingItem] = []
 
 
 class CostExpenseUpdate(PydanticModel):

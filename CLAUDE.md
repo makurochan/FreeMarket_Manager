@@ -68,6 +68,9 @@ start.bat   # Windows
 ./start.sh  # Mac / Linux
 ```
 
+`start.bat` installs `requirements.txt` **only when it creates the env** — after changing pins, run
+`pip install -r requirements.txt` in the existing env yourself.
+
 All-in-one: activates conda env (or auto-creates backend/.venv on Mac/Linux), starts backend & frontend.
 
 ### Backend
@@ -222,7 +225,8 @@ same for the whole `use_mercari` tree. Public endpoints must be exported as a se
 
 ### Startup Sequence (`src/lifecycle.py`)
 
-Order matters and is documented in-file: MITM proxy → mercari-proxy → `init_database()` → image
+Wired through `app.router.lifespan_context` (Starlette 1.x removed startup/shutdown events, and router-level
+`on_event` no longer fires). Order matters and is documented in-file: default-admin seed → MITM proxy → mercari-proxy → `init_database()` → image
 search indexer → headed-debug flag → Mercari auto-fetch loop → memory recycler → optional
 interactive browser → `mark_ready()`. Health checks return 503 until that last step.
 
@@ -390,7 +394,12 @@ Key tables in `backend/src/db_manage/models/`:
   只留签名。待办发货向导是「尺寸 → 包材 → 发送方法/拍照」：包材页只列 `ship_sizes` 含所选尺寸名的包材
   （没有任何包材关联该尺寸则列全部），恰好关联一种时自动选定并跳过包材页。尺寸名清单在
   `webside/src/constants/shipSizes.js`，须与 `views/Todos/script.js` 的尺寸卡片 name 一致。
-- **cost_expenses**: Packaging material usage per order
+- **cost_expenses**: Packaging material usage per order. `from_ship=1` = 待办发货向导记的：走 `POST /cost-expenses/ship-packaging`
+  （`set_ship_packaging`，把该单这部分**设成**所选包材，重新发货不会重复记），手动加的行不动。
+- **订单分账比例**（`order_outbound_lines.ratio_price`，`order_goods_ratio.py`）：整单所有已关联库存的行一起分，标题行用在售匹配价、
+  其余行用库存价；有关联行缺比例时读取会自动重算，改绑后立即重算。
+- **雅虎订单的 `completed_at`**：刷新首次读成 done 时写（有受取評価通知用通知时间，没有用当时），写一次不改；历史缺失的由通知补，
+  但已进过结算的单不补（`_maybe_already_settled`），否则会漂进下一期重复分账。
 - **title_keywords**: 出品标题关联词（其他功能 → 标题关联词，`/#/system/title-keywords`）。一行 = 输入词 → 关联词
   （`吧唧 → バッジ`），同一输入词可多行，全局共享。库存表单的出品标题用 `components/ListingTitleInput.vue`
   （`el-autocomplete` 包装）：取光标前最后一个空白之后的那段，找它**被输入词包含的最长结尾片段**（模糊——打「爱」
@@ -435,6 +444,8 @@ src/use_web/image_storage.py  # the facade; THE ONLY module that knows which bac
   `set_input_files`) must go through `image_storage.read_image_bytes()`, and existence checks
   through `image_storage.image_exists()`. `os.path.exists` on an `/imges/` path is a bug once the
   image host is active.
+- **Image files are shared by all databases.** On a whitelisted MySQL test DB `delete_image_file` keeps the file and
+  migration is refused, because the production DB may point at the same bytes.
 - **The same rule on the frontend is `/imges/<file>?inline=1`.** With `delivery: redirect` an
   `/imges/` path 302s to the image host, so the bytes arrive **cross-origin**: an `<img>` still
   renders, but drawing it on a canvas taints it and `getImageData` throws (WebKit words that
@@ -460,6 +471,8 @@ HTTPS page cannot load `http://` images (mixed content); the settings page warns
 2. **DatabaseManager** (singleton): Manages SQLite connection pooling with WAL mode
 3. **DBManager** (`db_manager.py`): Coordinates all model registration, table creation, migrations
 4. Migrations handled in `db_manager.py` (e.g., warehouses composite unique constraint)
+5. `save()` / `find_*` / `delete*` swallow DB errors into `False` / `[]` / `None` — **except inside `transaction()`, where they
+   raise**, so a failed write rolls the whole block back instead of committing half of it.
 
 **Invariant you can silently break: a table targeted by `ON CONFLICT` must have exactly ONE
 unique index.** All call sites write SQLite-style SQL; `dialects/_translate.py` rewrites
@@ -515,6 +528,11 @@ undeclared columns/tables simply linger — harmless, since nothing reads what `
   splits write nothing (physically nothing enters or leaves). Deriving stock from
   `Σin − Σout` therefore yields nonsense, including negative totals. Every stock number must come
   from `inventory.quantity`.
+
+**MySQL sessions run READ COMMITTED** (`mysql.py` `init_command`): under REPEATABLE READ the listable recompute share-locks
+the whole `inventory` table and concurrent transactions deadlock. A deadlock (1213) is retried automatically only for a single
+autocommit statement; inside `transaction()` the connection refuses every later statement and the commit, because the server has
+already rolled the transaction back and anything after it would autocommit.
 
 **Decrementing stock**: always an atomic conditional UPDATE — `… SET quantity = quantity - ?
 WHERE id = ? AND COALESCE(quantity,0) >= ?` plus a `rowcount <= 0` check — never a pre-check
@@ -633,7 +651,9 @@ header, not cookies, so the dangerous wildcard+credentials combination never occ
    bottom-right** (`embed_listing_qty_in_file`, same QIM scheme, its own sync pattern — the
    bottom-left wire format is unchanged). Single items store it as the id repeated N times in
    `image_mgmt_ids` (`[1534,1534,1534]`); `loads_ids` still dedups, `loads_first_qty` reads N, and
-   on-sale binding / order outbound lines use it. No quantity code = 1 unit. A single item now tries
+   on-sale binding / order outbound lines use it (`reconcile_listing_counts` counts N units —
+  old listings without a quantity code take N from the text cipher — and
+   `counted_inventory_ids` records the id N times, so delisting gives back exactly N). No quantity code = 1 unit. A single item now tries
    up to 3 photos when the first doesn't decode. `use_mercari/image_mgmt_ids.py` decodes: a single item reads
    **only the first photo**; a まとめ listing reads **every photo, one item per photo**, and the
    「■ 商品内容」 titles only fill in the items no photo was recognized for
@@ -753,7 +773,8 @@ header, not cookies, so the dangerous wildcard+credentials combination never occ
   待办那边已经解决过：直接复用 `transaction_detail/_captures.py::_wait_for_both_captures`
   （按响应自带的 item_id 校验），别另写一份。
 - **抓取时机是「新增自动 + 未完成重抓 + 单条按钮 + 确认收货后」**：候选集 =
-  `detail_synced_at IS NULL` ∪ `state <> 'STATE_COMPLETED'`（`find_detail_candidates`）。
+  `detail_synced_at IS NULL` ∪ `state <> 'STATE_COMPLETED'`（`find_detail_candidates`，
+  最久没抓的先来）。取引页被拦截 = 已取消 → `mark_purchase_canceled`：状态记 `STATE_CANCELED`，未结算的改成无需结算。
   已完成且抓过的不再碰，所以稳态成本只随**未完成笔数**走，不随总笔数走。详情在**列表同步
   那同一个浏览器会话里**接着抓，省掉每笔重开浏览器。一轮上限 `PURCHASE_DETAIL_MAX_PER_RUN`
   （默认 20，与待办详情预抓同理），剩下的下轮再来。
@@ -929,6 +950,8 @@ soft-delete, inventory counters and order upsert semantics stay identical across
   finding was measured with <50 items). The footer 「1~50件/59件」 gives the cross-page total of
   *all* cards (public + suspended); when present the gate compares against that instead. Reading
   only page 1 kept the gate shut forever past 50 items, so delisted/sold Yahoo items never left 在售.
+  **No cards and neither total readable = the page didn't open (logged out / error page), and it raises**;
+  cards but no total = treated as incomplete. Reading that as an empty list soft-deleted the whole account.
 - `use_yahoo/on_sale/detail_sync.py` — reads the **edit page**'s form fields (textarea gives the
   description verbatim, so the `-=~<>` mgmt cipher survives) and feeds a Mercari-shaped pseudo
   `items/get` response into `detail_sync_inventory_from_item_get_response`. This is what binds a
@@ -1322,7 +1345,8 @@ soft-delete, inventory counters and order upsert semantics stay identical across
   `result.auction_id`; anything else after the click is `submit_uncertain` (reservation kept). There is **no ヤフオク on-sale / order
   sync** — the Yahoo on-sale sync reads Yahoo!フリマ's `/my/item/selling` (whether that page lists auctions is
   unverified); if it doesn't, an auction never binds back to inventory and its listing reservation is freed only by
-  the 6h TTL, while the auction is still live.
+  the 6h TTL, while the auction is still live (`release_after_list_sync(skip_auction=True)` keeps the Yahoo sync from
+  freeing it any earlier).
 - **配送方法 is an inline radio list, not a sheet**, and its state must be read from
   `input[type=radio]:checked` — `SHIPPING_VENDOR_RADIO` maps `rakuraku`→`YAMATO` /
   `yuuyu`→`JAPAN_POST` (the radio `name` *is* the carrier enum); other values keep the page default.
@@ -1357,6 +1381,14 @@ soft-delete, inventory counters and order upsert semantics stay identical across
   panel stacked above it. Same predicate ported to `yahoo_trade/units/_page.py` (not yet exercised
   there); a fixed action bar still needs its own text-based exclusion, since it passes all of the
   above.
+
+### Listing temp images / leftover child processes
+
+- Every temp image made while preparing a listing must go through `temp_files.track()`; the three `post_to_*` entry points carry
+  `@cleans_temp_files`, which deletes them when the listing ends. Without a decorated caller `track` is a no-op.
+- `orphan_process.kill_orphans` ends mitmdump / mercari-proxy processes whose parent is gone, before each (re)start.
+  `start_mitm_proxy` then checks that the port really belongs to the process it just spawned, and reports the other pid if not.
+- `driver_dead()` (`web_drive/core/manager/_mixin_lifecycle.py`) detects a dead Playwright driver; contexts look alive otherwise.
 
 ### Task Queue (`src/task_queue/`)
 
@@ -1449,6 +1481,9 @@ closes that dialog right after enqueueing, and the close call would otherwise pu
 from under the pending task. The flip side: those endpoints all pass `suppress_idle_close=True`
 (they were written for a multi-request HTTP flow), so with the frontend's close suppressed the
 handler has to close the session itself once it's done — see `handlers/todos.py::_close_todo_browser`.
+**`method_category` (switch carrier first) is dropped from the task payload once the switch took effect**
+(`store.drop_payload_key`); a retry / re-scan reads what is left via `qr_retry.pending_method_category`, so it neither
+forgets the switch nor repeats it. 更改发送 writes the order's ship method + packaging only after the new code was issued.
 `todos.send_reaction` additionally dedups per `todo_id` for **correctness**, not just anti-double-click:
 `reaction_index` counts "buyer messages with no reaction yet", so a second queued reaction would be
 computed against a list the first one is about to shift.
@@ -1486,7 +1521,8 @@ the message instead of `404: …`.
   - Non-browser lanes: `delivery` (`system.delivery_geo`, plain `requests`) and `local`
     (`system.barcode_history`, CPU in `to_thread`), set via `TaskSpec.lane`. A new task type defaults to
     the platform lane — a wrong independent lane means cross-read captures, a wrong browser lane is
-    merely slower. Handlers must not block the event loop (all lanes share it).
+    merely slower. Handlers must not block the event loop (all lanes share it): on-sale list writes, relinking and image prep
+    (`post_to_macket/_images.py`) run via `asyncio.to_thread`, guarded by `_BIND_LOCK` / `_LEDGER_LOCK`.
   - Each task row carries `lane`; `/tasks/stats` adds `lanes[]`, `/tasks?lane=` filters. Anything that
     needs "no task running" (DB hot-switch) must use `worker.running_ids()` — there can be several.
 - Handlers (`handlers/`) are thin: they unpack the payload, bridge progress, and call the
@@ -1513,6 +1549,8 @@ the message instead of `404: …`.
   second ledger to keep in sync.
 - Ordering: since the browser lane is FIFO, a sync task submitted after listings naturally waits for them.
   `mercari_auto_fetch_loop` additionally defers while listing tasks are queued (max 30 min).
+- After a DB switch (hot or restart) the new DB's `pending` tasks are **canceled, not run** (`worker.settle_leftover_tasks`,
+  identity in `system.db` `task_queue_last_db`): a copied DB carries tasks the original already executed.
 - On restart, `running` tasks are marked failed but their listing reservations are **kept**
   (released only by the TTL sweep) — a hard crash cannot tell whether 出品する was already
   clicked, and browser automation is never auto-retried.
@@ -1748,7 +1786,10 @@ lets the user choose SQLite/MySQL, test the MySQL connection, and switch backend
 Backup is a separate module on the same page, **同步库** (`src/db_auto_sync.py`) — there is no
 separate manual-backup target any more. 「立即同步」 saves the form and overwrites the target once
 (that *is* the manual backup); with 自动同步 on it repeats every 30/60/120/360/720/1440 min. Both go
-through `migrate.migrate` (drop → rebuild → copy → row-count check). The target (password included)
+through `migrate.migrate` (copy into `__new_*` tables from one consistent snapshot → row-count check → a single atomic
+`RENAME TABLE`; a failure at any point leaves the target untouched). Unfinished tasks in the copy are set to `canceled`.
+Auto-sync only runs while the running DB is the one it was enabled on (`db_sync_source`), otherwise it pauses.
+All of these judge "the current DB" by the **running dialect**, not `system.db` (`target_guard.assert_settings_applied`). The target (password included)
 lives in `system.db`, not the business DB. A run holds
 `sync_lock`; if it is busy the run is skipped until the next 30s tick, not counted as a failure.
 "Target ≠ active DB" is re-checked on **every run**, since a hot-switch can land on it after saving.
@@ -1868,6 +1909,11 @@ no Vite to collide with). Override with `MERCARI_PORT` / `MERCARI_HOST`.
 也不要再用 `el-row`/`el-col` 排筛选栏——`:md="16"` 把两块写死成百分比，控件多了挤在左边。
 控件的最小宽度（普通 150px、关键词 180px、日期区间 240px）与手机端两两一行也都在这里。
 例外：仪表盘的 KPI 卡（带环比与迷你图）与仓库页卡片头的汇总是各自的版式，没有并进来。
+
+## 列表请求与摄像头（前端）
+
+列表 `load` 一律用 `composables/useLatest.js` 丢弃过期响应（卡片视图由 `useCardWindow` 的 generation 处理）；自调度的轮询
+排下一轮前要判断页面是否已卸载。`getUserMedia` 要一两秒才返回，返回后必须确认弹窗还开着，否则当场停掉流。
 
 ## Adding a New API Route
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from .. import progress
+from ._outcome import check_accounts
 
 
 async def handle_sync(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -21,9 +22,10 @@ async def handle_sync(task: Dict[str, Any]) -> Dict[str, Any]:
     token = await begin_waiting("task", LABEL_FULL)
     try:
         async with progress.bridge(task["id"], "sync") as jid:
-            return await sync_purchases_core(account_ids=account_ids, progress_job_id=jid)
+            result = await sync_purchases_core(account_ids=account_ids, progress_job_id=jid)
     finally:
         lock_end(token)
+    return check_accounts(result, "购入同步")
 
 
 async def handle_refresh_one(task: Dict[str, Any]) -> Dict[str, Any]:

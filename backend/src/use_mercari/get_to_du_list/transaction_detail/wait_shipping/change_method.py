@@ -163,6 +163,26 @@ _REVISE_SLIP_BUTTON_TEXT = "商品サイズや発送方法を修正する"
 
 _REVISE_SLIP_BUTTON_LOCATION = "transaction:publish:change_shipping_button"
 
+# 重新打开交易页后，等「修正」生效的迹象（尺寸选择入口出现）最多多久
+_REVISE_VERIFY_TIMEOUT_SEC = 15.0
+
+
+async def _assert_slip_revised(page: Any, url: str) -> None:
+    """重新打开交易页核对原发货码确已作废：尺寸选择入口出现才算。读不到就抛错、保留本地的码——
+    没作废就清掉的话，这单会显示成没打包，而打印好的那张码其实还有效。"""
+    from .shipping_select import _SIZE_SELECT_BUTTON_TEXT, _MANUAL_SELECT_BUTTON_TEXT
+
+    await page.goto(url, wait_until="domcontentloaded")
+    texts = (_SIZE_SELECT_BUTTON_TEXT, _MANUAL_SELECT_BUTTON_TEXT)
+    entry = page.locator(", ".join(f'button:has-text("{x}"), a:has-text("{x}")' for x in texts))
+    try:
+        await entry.first.wait_for(state="visible", timeout=_REVISE_VERIFY_TIMEOUT_SEC * 1000)
+    except Exception as exc:
+        raise RuntimeError(
+            "已点击修正，但没能确认原发货码已作废，本地的发货码先保留。"
+            f"请打开该交易核对后再操作（当前 URL: {page.url}）"
+        ) from exc
+
 async def _click_dialog_change_confirm(page: Any) -> bool:
     """点二次确认弹窗的行动按钮：优先 data-testid，回落 dialog 内「変更する/修正する」文本。"""
     try:
@@ -251,6 +271,8 @@ async def revise_shipping_after_qr(
         except Exception:
             pass
         await asyncio.sleep(0.6)
+        report("verify_revise", "正在核对原发货码是否已作废…")
+        await _assert_slip_revised(page, url)
 
     # 清除已保存的二维码（DB + 本地文件 + detail_json）
     _clear_qr_image(int(todo_id))
@@ -427,6 +449,16 @@ async def confirm_change_shipping_method(
         if not options:
             await asyncio.sleep(1.5)
             options = await _scrape_shipping_method_options(page)
+
+        # 已经是这个配送方式（上次任务换完之后才失败、这次重试）：不用再换，回交易页即可
+        already = _pick_option_for_category(options, cat) if cat else None
+        if already and already.get("checked"):
+            await page.goto(url, wait_until="domcontentloaded")
+            report("done", "已是所选配送方式")
+            return {
+                "todo_id": int(todo_id), "account_id": aid, "success": True, "method_category": cat,
+                "method_value": str(already.get("value") or ""), "method_label": str(already.get("label") or ""),
+            }
 
         # 按类别匹配选项；回落到直接指定的 value/label
         val = str(method_value or "").strip()

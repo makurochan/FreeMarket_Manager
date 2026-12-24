@@ -2,6 +2,7 @@ import { defineComponent, ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
+import { useLatest } from '@/composables/useLatest.js'
 import { ElMessage } from '@/utils/notify'
 import { tasksApi, shopAccountApi } from '@/api/index.js'
 import { formatUnixSecLocal } from '@/utils/timeDisplay.js'
@@ -122,7 +123,10 @@ export default defineComponent({
       }
     }
 
+    const latestList = useLatest()
+
     async function load({ silent = false } = {}) {
+      const isLatest = latestList()
       if (!silent) loading.value = true
       const params = { page: page.value, page_size: pageSize.value }
       if (filters.value.status) params.status = filters.value.status
@@ -134,6 +138,7 @@ export default defineComponent({
           tasksApi.list(params),
           tasksApi.stats()
         ])
+        if (!isLatest()) return
         list.value = listRes?.data?.items || []
         total.value = listRes?.data?.total || 0
         stats.value = statsRes?.data || { pending: 0, running: 0, failed_recent: 0 }
@@ -142,9 +147,12 @@ export default defineComponent({
       }
     }
 
+    let disposed = false
+
     /** 轮询用 setTimeout 自调度：间隔随队列忙闲变化，且不会在请求未回时叠加 */
     function scheduleNextPoll() {
       clearPoll()
+      if (disposed) return // 离开页面时请求还在路上：不再排下一轮
       pollTimer = setTimeout(async () => {
         try {
           await load({ silent: true })
@@ -239,7 +247,10 @@ export default defineComponent({
       scheduleNextPoll()
     })
 
-    onBeforeUnmount(clearPoll)
+    onBeforeUnmount(() => {
+      disposed = true
+      clearPoll()
+    })
 
     return {
       t,

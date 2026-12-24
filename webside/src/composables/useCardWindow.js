@@ -99,13 +99,18 @@ export function useCardWindow({ fetchPage, isCardView, isPaused = () => false, o
     return cols * rows
   }
 
+  /** 每次整窗重载自增：在途的旧请求（上一个筛选条件的）回来时据此丢弃，且不去动新一轮的加载标志 */
+  let generation = 0
+
   async function loadCardsFromStart() {
+    const gen = ++generation
     cardLoading.value = true
     try {
       // 视图刚切过来时网格还没渲染，等它出来才量得到列数
       await nextTick()
       pageSize = computePageSize()
       const rows = await fetchPage(1, pageSize)
+      if (gen !== generation) return
       cardRows.value = rows
       cardFirstPage.value = 1
       cardLastPage.value = 1
@@ -116,7 +121,7 @@ export function useCardWindow({ fetchPage, isCardView, isPaused = () => false, o
       const el = scrollContainer()
       if (el) el.scrollTop = 0
     } finally {
-      cardLoading.value = false
+      if (gen === generation) cardLoading.value = false
     }
     await pump()
   }
@@ -149,27 +154,31 @@ export function useCardWindow({ fetchPage, isCardView, isPaused = () => false, o
       await loadCardsFromStart()
       return
     }
+    const gen = ++generation
     cardLoading.value = true
     try {
       const pages = []
       for (let p = cardFirstPage.value; p <= cardLastPage.value; p += 1) pages.push(p)
       const size = pageSize
       const batches = await Promise.all(pages.map((p) => fetchPage(p, size)))
+      if (gen !== generation) return
       cardRows.value = batches.flat()
       cardExhausted.value = (batches[batches.length - 1] || []).length < size
     } finally {
-      cardLoading.value = false
+      if (gen === generation) cardLoading.value = false
     }
   }
 
   /** 下拉到底：接下一页；接完若超出窗口上限，丢掉最旧的一批换成等高占位 */
   async function loadMoreCards() {
     if (cardLoading.value || cardExhausted.value || !active()) return
+    const gen = generation
     cardLoading.value = true
     try {
       const size = pageSize
       const next = cardLastPage.value + 1
       const rows = await fetchPage(next, size)
+      if (gen !== generation) return
       if (!rows.length) {
         cardExhausted.value = true
         return
@@ -179,18 +188,20 @@ export function useCardWindow({ fetchPage, isCardView, isPaused = () => false, o
       if (rows.length < size) cardExhausted.value = true
       if (cardRows.value.length > size * MAX_BATCHES) await recycleOldestBatch()
     } finally {
-      cardLoading.value = false
+      if (gen === generation) cardLoading.value = false
     }
   }
 
   /** 往回滚：把之前回收掉的那一批重新取回来，占位相应减少 */
   async function loadPrevCards() {
     if (cardLoading.value || !active() || cardFirstPage.value <= 1) return
+    const gen = generation
     cardLoading.value = true
     try {
       const size = pageSize
       const prev = cardFirstPage.value - 1
       const rows = await fetchPage(prev, size)
+      if (gen !== generation) return
       if (!rows.length) return
       // 前插的卡片与缩小的占位在同一轮渲染里落地，总高度不变，视口内容不动，不用改 scrollTop。
       // 先插卡片再改 scrollTop 的做法在 iOS 惯性滚动中会被吞掉（滚动位置被惯性改回），页面连跳
@@ -210,7 +221,7 @@ export function useCardWindow({ fetchPage, isCardView, isPaused = () => false, o
         cardExhausted.value = false
       }
     } finally {
-      cardLoading.value = false
+      if (gen === generation) cardLoading.value = false
     }
   }
 

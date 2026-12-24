@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -33,8 +34,8 @@ from ...listing.units.post_to_yahoo._fields import (
     set_shipping_days,
     set_shipping_from,
 )
-from ...revise.units.revise_fields import cleanup_temp_images, resolve_revise_image
-from ...revise.units.revise_relink import embed_mgmt_images, relink_after_revise
+from ...revise.units.revise_fields import cleanup_temp_images
+from ...revise.units.revise_relink import prepare_revise_images, relink_after_revise
 from .photos import replace_photos
 from ._page import (
     DELETE_BUTTON_TEXT,
@@ -135,7 +136,10 @@ async def revise_yahoo_item(
     }
     changed: List[str] = result["changed"]
     local_fields: Dict[str, Any] = {}
-    local_images = _prepare_images(image_urls, mgmt_inventory_id)
+    local_images: Optional[List[str]] = None
+    if image_urls is not None:
+        # 下载 + 嵌码都是同步的，放线程里跑，别占住事件循环
+        local_images = await asyncio.to_thread(prepare_revise_images, image_urls, mgmt_inventory_id)
     try:
         await _revise_in_session(
             account_id, item_id, result, local_fields, local_images,
@@ -150,27 +154,6 @@ async def revise_yahoo_item(
     if result.get("submitted") and local_fields:
         result["local_updated"] = _update_local_on_sale_fields(item_id, local_fields)
     return result
-
-
-def _prepare_images(
-    image_urls: Optional[Sequence[str]], mgmt_inventory_id: Optional[int]
-) -> Optional[List[str]]:
-    """打开浏览器前把图片全部落成本地文件（并重嵌暗码）：凑不齐就整件放弃，不能删了旧图才发现。"""
-    if image_urls is None:
-        return None
-    local: List[str] = []
-    for u in image_urls:
-        lp = resolve_revise_image(str(u or "").strip())
-        if not lp:
-            cleanup_temp_images(local)
-            raise ValueError(f"图片无法读取：{u}")
-        local.append(lp)
-    if mgmt_inventory_id is None:
-        return local
-    try:
-        return embed_mgmt_images(local, int(mgmt_inventory_id))
-    finally:
-        cleanup_temp_images(local)
 
 
 def _local_listing_state(item_id: str) -> Tuple[Optional[str], str]:

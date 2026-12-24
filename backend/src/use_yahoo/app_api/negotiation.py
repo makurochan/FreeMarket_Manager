@@ -17,10 +17,13 @@ App 的 sparkle 接口。路径与请求体字段全部取自 APK（``zy.a`` = S
 """
 from __future__ import annotations
 
+import logging
 import uuid as _uuid
 from typing import Any, Dict, List, Optional
 
 from ._client import SPARKLE_BASE, api_request
+
+log = logging.getLogger(__name__)
 
 #: まとめ買い 拒绝理由（App ``DenyReasonType``）
 BULK_DENY_REASONS = ("PRICE_TOO_LOW", "CANNOT_PACK", "OTHER")
@@ -99,7 +102,8 @@ async def get_question_thread(account_id: int, item_id: str, questioner_id: str)
 
 async def reply_question(
     account_id: int, item_id: str, questioner_id: str, message: str
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
+    """回复提问，返回最新线程；回读失败返回 None——回复已经发出去了，报失败会诱导重发。"""
     qid = (questioner_id or "").strip()
     text = (message or "").strip()
     if not qid:
@@ -113,7 +117,11 @@ async def reply_question(
         json_body={"message": text},
     )
     # 发送接口没有有意义的返回体：回读线程，让调用方看到回复确实落地
-    return await get_question_thread(account_id, item_id, qid)
+    try:
+        return await get_question_thread(account_id, item_id, qid)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[yahoo_app] 回复已发出，但回读提问线程失败 item_id=%s: %s", item_id, exc)
+        return None
 
 
 # ─────────── まとめ買いの相談（bulkRequests） ───────────

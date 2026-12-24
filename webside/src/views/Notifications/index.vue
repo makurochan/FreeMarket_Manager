@@ -234,6 +234,7 @@
       :bundle-id="bundleDialogBundleId"
       :account-id="bundleDialogAccountId"
       :notification-id="bundleDialogNotificationId"
+      @done="onDialogDone"
     />
 
     <ItemCommentDialog
@@ -241,6 +242,7 @@
       :item-id="commentDialogItemId"
       :item-name="commentDialogItemName"
       :account-id="commentDialogAccountId"
+      @done="onDialogDone"
     />
 
     <DesiredPriceDialog
@@ -249,6 +251,7 @@
       :item-name="desiredPriceDialogItemName"
       :account-id="desiredPriceDialogAccountId"
       :notification-id="desiredPriceDialogNotificationId"
+      @done="onDialogDone"
     />
 
     <YahooRequestDialog
@@ -258,6 +261,7 @@
       :item-id="yahooReqItemId"
       :item-name="yahooReqItemName"
       :bulk-request-id="yahooReqBulkId"
+      @done="onDialogDone"
     />
   </div>
 </template>

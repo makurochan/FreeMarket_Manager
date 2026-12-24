@@ -1,4 +1,5 @@
 import { defineComponent, ref, computed, watch, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue'
+import { useLatest } from '@/composables/useLatest.js'
 import { ElMessage } from '@/utils/notify'
 import { ElMessageBox } from 'element-plus'
 import { WarningFilled } from '@element-plus/icons-vue'
@@ -761,11 +762,13 @@ export default defineComponent({
       linkedItemsLoading.value = true
       try {
         const res = await invApi.linkedItems(id)
+        if (Number(form.value?.id) !== id) return // 期间换到了别的商品
         linkedListings.value = Array.isArray(res?.listings) ? res.listings : []
         linkedSold.value = Array.isArray(res?.sold) ? res.sold : []
         linkedManualOutbounds.value = Array.isArray(res?.manual_outbounds) ? res.manual_outbounds : []
         linkedItemsLoadedFor = id
       } catch (e) {
+        if (Number(form.value?.id) !== id) return
         linkedListings.value = []
         linkedSold.value = []
         linkedManualOutbounds.value = []
@@ -1005,8 +1008,11 @@ export default defineComponent({
         contStream.getTracks().forEach((t) => t.stop())
         contStream = null
       }
+      const seq = ++contCamSeq
       try {
-        contStream = await getInventoryCameraStream(deviceId)
+        const stream = await openCameraIfCurrent(deviceId, () => seq === contCamSeq)
+        if (!stream) return
+        contStream = stream
         videoEl.srcObject = contStream
         await new Promise((resolve) => {
           videoEl.onloadedmetadata = resolve
@@ -1016,9 +1022,12 @@ export default defineComponent({
         const okDev = contStream.getVideoTracks()[0]?.getSettings?.()?.deviceId
         if (okDev) writeSavedInventoryCameraDeviceId(okDev)
       } catch {
+        if (seq !== contCamSeq) return
         ElMessage.error(t('inventory.cannotSwitchCamera'))
         try {
-          contStream = await getInventoryCameraStream(null)
+          const stream = await openCameraIfCurrent(null, () => seq === contCamSeq)
+          if (!stream) return
+          contStream = stream
           videoEl.srcObject = contStream
           await new Promise((resolve) => {
             videoEl.onloadedmetadata = resolve
@@ -2276,9 +2285,13 @@ export default defineComponent({
     }
 
     /** 取一页库存；同时刷新总条数 */
+    const latestTotal = useLatest()
+    const latestList = useLatest()
+
     async function fetchInventoryPage(page, size) {
+      const isLatest = latestTotal()
       const res = await invApi.list({ ...buildInventoryQueryParams(), page, page_size: size })
-      total.value = Number(res?.total || 0)
+      if (isLatest()) total.value = Number(res?.total || 0)
       return Array.isArray(res?.items) ? res.items : []
     }
 
@@ -2296,14 +2309,18 @@ export default defineComponent({
         else await reloadCardWindow()
         return
       }
+      const isLatest = latestList()
       loading.value = true
       try {
-        list.value = await fetchInventoryPage(currentPage.value, pageSize)
+        const rows = await fetchInventoryPage(currentPage.value, pageSize)
+        if (!isLatest()) return
+        list.value = rows
         // 删除/筛选后当前页可能已越界：回落到最后一页再取一次
         const totalPages = Math.max(1, Math.ceil(total.value / pageSize))
         if (currentPage.value > totalPages) {
           currentPage.value = totalPages
-          list.value = await fetchInventoryPage(currentPage.value, pageSize)
+          const lastRows = await fetchInventoryPage(currentPage.value, pageSize)
+          if (isLatest()) list.value = lastRows
         }
       } finally {
         loading.value = false
@@ -4171,7 +4188,22 @@ export default defineComponent({
       else fileInputInventoryPick.value?.click()
     }
 
+    // 摄像头启动要一两秒（等授权 / 预热）。期间关掉弹窗时 stream 还没到手、关无可关，到手后也没人停，
+    // 指示灯就一直亮着。每次 stop 换一个号，流到手时号变了就当场停掉。
+    let productImgCamSeq = 0
+    let scanCamSeq = 0
+    let contCamSeq = 0
+
+    /** 打开摄像头；期间已被 stop（``isCurrent`` 为假）则关掉它并返回 null */
+    async function openCameraIfCurrent(deviceId, isCurrent) {
+      const stream = await getInventoryCameraStream(deviceId)
+      if (isCurrent()) return stream
+      stream.getTracks().forEach((t) => t.stop())
+      return null
+    }
+
     function stopProductImgCameraStream() {
+      productImgCamSeq += 1
       if (productImgStream) {
         productImgStream.getTracks().forEach((t) => t.stop())
         productImgStream = null
@@ -4191,8 +4223,11 @@ export default defineComponent({
       const v = productImgVideoRef.value
       if (!v) return
       stopProductImgCameraStream()
+      const seq = productImgCamSeq
       try {
-        productImgStream = await getInventoryCameraStream(deviceId)
+        const stream = await openCameraIfCurrent(deviceId, () => seq === productImgCamSeq)
+        if (!stream) return
+        productImgStream = stream
         v.srcObject = productImgStream
         await new Promise((resolve) => {
           v.onloadedmetadata = resolve
@@ -4203,9 +4238,12 @@ export default defineComponent({
         const okDev = productImgStream.getVideoTracks()[0]?.getSettings?.()?.deviceId
         if (okDev) writeSavedInventoryCameraDeviceId(okDev)
       } catch {
+        if (seq !== productImgCamSeq) return
         ElMessage.error(t('inventory.cannotSwitchCamera'))
         try {
-          productImgStream = await getInventoryCameraStream(null)
+          const stream = await openCameraIfCurrent(null, () => seq === productImgCamSeq)
+          if (!stream) return
+          productImgStream = stream
           v.srcObject = productImgStream
           await new Promise((resolve) => {
             v.onloadedmetadata = resolve
@@ -4241,9 +4279,12 @@ export default defineComponent({
         productImgCameraVisible.value = true
         await nextTick()
         stopProductImgCameraStream()
+        const seq = productImgCamSeq
         try {
           const saved = readSavedInventoryCameraDeviceId()
-          productImgStream = await getInventoryCameraStream(saved)
+          const stream = await openCameraIfCurrent(saved, () => seq === productImgCamSeq)
+          if (!stream) return
+          productImgStream = stream
           const v = productImgVideoRef.value
           if (!v) return
           v.srcObject = productImgStream
@@ -4256,6 +4297,7 @@ export default defineComponent({
           const curDev = productImgStream.getVideoTracks()[0]?.getSettings?.()?.deviceId
           if (curDev) writeSavedInventoryCameraDeviceId(curDev)
         } catch {
+          if (seq !== productImgCamSeq) return
           ElMessage.error(t('inventory.cannotOpenCameraPickFile'))
           productImgCameraVisible.value = false
           stopProductImgCameraStream()
@@ -4792,8 +4834,35 @@ export default defineComponent({
       }
     }
 
+    /**
+     * 离开当前表单前：图片还在上传时先问一句。上传期间实时保存一直顺延，直接离开会把这段时间
+     * 改的东西连同图片一起丢掉。返回 false = 留下继续等；选择放弃则中止上传，其余修改照常保存。
+     */
+    async function confirmLeaveWhileUploading() {
+      if (archive || !inventorySaveBlockedByImageUpload.value) return true
+      try {
+        await ElMessageBox.confirm(t('inventory.uploadingLeaveMsg'), t('common.warning'), {
+          type: 'warning',
+          confirmButtonText: t('inventory.uploadingLeaveStay'),
+          cancelButtonText: t('inventory.uploadingLeaveDiscard'),
+          distinguishCancelAndClose: true,
+          closeOnClickModal: false
+        })
+        return false
+      } catch (action) {
+        if (action !== 'cancel') return false
+      }
+      // 弹框期间可能已经传完：那就没有要放弃的，正常保存
+      if (inventorySaveBlockedByImageUpload.value) {
+        resetNoBarcodeImageUploadState()
+        scheduleFormAutosave()
+      }
+      return true
+    }
+
     /** 关闭编辑弹窗前：冲刷尚未落库的防抖实时保存，确保最后一次编辑即时生效 */
     async function handleProductDialogClose(done) {
+      if (!(await confirmLeaveWhileUploading())) return
       await flushFormAutosave()
       done()
     }
@@ -4822,6 +4891,7 @@ export default defineComponent({
     /** 切到同条码的另一件：先把本件未落库的编辑写掉，再在同一弹窗里打开那一件，停在原来的标签页 */
     async function switchBarcodeSibling(id) {
       if (!id || Number(id) === Number(form.value.id)) return
+      if (!(await confirmLeaveWhileUploading())) return
       await flushFormAutosave()
       let row
       try {
@@ -4852,17 +4922,21 @@ export default defineComponent({
       }
 
       scanVisible.value = true
+      const seq = scanCamSeq
       await nextTick()
 
       try {
         const savedCam = readSavedInventoryCameraDeviceId()
-        mediaStream = await getInventoryCameraStream(savedCam)
+        const stream = await openCameraIfCurrent(savedCam, () => seq === scanCamSeq)
+        if (!stream) return
+        mediaStream = stream
         videoRef.value.srcObject = mediaStream
 
         // 等视频就绪后再开始抓帧
         await new Promise((resolve) => {
           videoRef.value.onloadedmetadata = resolve
         })
+        if (seq !== scanCamSeq) return
 
         scanTimer = setInterval(async () => {
           if (!scanVisible.value || scanning.value) return
@@ -4883,12 +4957,14 @@ export default defineComponent({
           }
         }, SCAN_INTERVAL_MS)
       } catch {
+        if (seq !== scanCamSeq) return
         ElMessage.error(t('inventory.cannotOpenCameraCheckPermission'))
         scanVisible.value = false
       }
     }
 
     function stopScan() {
+      scanCamSeq += 1
       if (scanTimer) {
         clearInterval(scanTimer)
         scanTimer = null
@@ -4951,19 +5027,24 @@ export default defineComponent({
       contScanMode.value = 'stream'
       contState.value = 'scanning'
       contScanVisible.value = true
+      const seq = contCamSeq
       await nextTick()
 
       try {
         const savedCam = readSavedInventoryCameraDeviceId()
-        contStream = await getInventoryCameraStream(savedCam)
+        const stream = await openCameraIfCurrent(savedCam, () => seq === contCamSeq)
+        if (!stream) return
+        contStream = stream
         contVideoRef.value.srcObject = contStream
         await new Promise((resolve) => { contVideoRef.value.onloadedmetadata = resolve })
         await refreshInventoryCameraDeviceList(contStream)
         syncInventoryCameraSelectFromStream(contStream)
         const curDev = contStream.getVideoTracks()[0]?.getSettings?.()?.deviceId
         if (curDev) writeSavedInventoryCameraDeviceId(curDev)
+        if (seq !== contCamSeq) return
         startContTimer()
       } catch {
+        if (seq !== contCamSeq) return
         ElMessage.error(t('inventory.cannotOpenCameraCheckPermission'))
         contScanVisible.value = false
       }
@@ -5622,6 +5703,7 @@ export default defineComponent({
     }
 
     function stopContScan() {
+      contCamSeq += 1
       clearInterval(contTimer)
       contTimer = null
       contScanNeedsHttpsHint.value = false

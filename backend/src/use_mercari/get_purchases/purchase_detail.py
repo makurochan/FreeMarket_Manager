@@ -258,6 +258,22 @@ def bump_detail_failure(item_id: str) -> None:
     )
 
 
+def mark_purchase_canceled(item_id: str) -> None:
+    """取引画面已不可浏览（交易取消）：状态记为已取消，还停在「未结算」的改成「无需结算」。
+
+    购入结算只看结算标记、不看交易状态，不改的话取消的单会一直算在应收里（与雅虎侧同口径，
+    见 ``use_yahoo/purchases.sync_yahoo_purchases``）。只动 0，人工标过的不碰。
+    """
+    cid = canonical_mercari_item_id(item_id)
+    PurchaseItemModel().db.execute_update(
+        "UPDATE [purchase_items] SET [state] = 'STATE_CANCELED', "
+        "[settlement_status] = CASE WHEN COALESCE([settlement_status], 0) = 0 THEN 2 "
+        "ELSE [settlement_status] END WHERE [item_id] = ?",
+        (cid,),
+    )
+    bump_detail_failure(cid)
+
+
 async def _poll_optional(
     readers: Dict[str, Callable[[], Optional[Dict[str, Any]]]],
     *,
@@ -455,8 +471,7 @@ async def fetch_details_in_session(
     """在同一 MITM 会话里，为该账号「从未抓过 / 尚未完成」的购入逐笔抓详情。
 
     候选集由 ``find_detail_candidates`` 算（含失败次数上限）；单笔失败只记一次失败计数，
-    不中断其余。取引被取消的页面会抛 ``TransactionCanceledSignal``——同样只记失败，
-    因为这里没有"已取消"这个本地状态可写（列表接口也不返回取消的交易）。
+    不中断其余。取引被取消的页面会抛 ``TransactionCanceledSignal`` → ``mark_purchase_canceled``。
     """
     enabled, max_per_run, max_failures, timeout = detail_auto_settings()
     out: Dict[str, Any] = {
@@ -490,7 +505,7 @@ async def fetch_details_in_session(
                 account_id=int(account_id), timeout=timeout,
             )
         except TransactionCanceledSignal:
-            bump_detail_failure(iid)
+            mark_purchase_canceled(iid)
             out["failed"] += 1
             out["results"].append({"item_id": iid, "error": "取引画面不可浏览（交易可能已取消）"})
         except Exception as exc:  # noqa: BLE001 单笔失败不影响其余

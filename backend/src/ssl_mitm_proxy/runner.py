@@ -112,6 +112,34 @@ def mitm_status() -> Dict[str, Any]:
     return out
 
 
+def _is_our_mitmdump(args: list, port: int) -> bool:
+    """命令行是本系统在 ``port`` 上起的 mitmdump（打包版的插件路径每次解压都变，只认文件名）。"""
+    names = [os.path.basename(a.replace("\\", "/")) for a in args]
+    return str(port) in args and os.path.basename(mitm_addon_path()) in names
+
+
+def _foreign_listener(port: int) -> Optional[int]:
+    """监听该端口的不是我们刚起的 mitmdump → 返回对方 pid。查不了（没装 psutil / 无权限）按没有处理。
+
+    只看端口连得上不够：旧进程占着端口时新进程绑定失败退出，探测连上的却是旧的，抓包会写到别处。
+    """
+    try:
+        import psutil
+
+        try:
+            mine = {_mitm_proc.pid, *(c.pid for c in psutil.Process(_mitm_proc.pid).children(recursive=True))}
+        except psutil.NoSuchProcess:
+            mine = set()  # 绑定失败已经退出
+        owners = {
+            c.pid for c in psutil.net_connections(kind="tcp4")
+            if c.status == psutil.CONN_LISTEN and c.laddr.port == port and c.laddr.ip in ("127.0.0.1", "0.0.0.0")
+        }
+    except Exception:  # noqa: BLE001
+        return None
+    owners.discard(None)
+    return None if not owners or owners & mine else next(iter(owners))
+
+
 def start_mitm_proxy() -> Dict[str, Any]:
     global _mitm_proc
 
@@ -145,6 +173,11 @@ def start_mitm_proxy() -> Dict[str, Any]:
     if getattr(sys, "frozen", False):
         # backend.exe 自调用充当 mitmdump：子进程据此切换到 mitmdump 入口
         env["MERCARI_RUN_MITMDUMP"] = "1"
+
+    from ..orphan_process import kill_orphans
+
+    exe = os.path.basename(sys.executable).lower()
+    kill_orphans("mitmdump", ("mitmdump", "python", exe), lambda args: _is_our_mitmdump(args, port))
 
     cmd = [
         *mitm_argv,
@@ -190,6 +223,15 @@ def start_mitm_proxy() -> Dict[str, Any]:
         return {
             "started": False,
             "error": f"mitmdump 未在 127.0.0.1:{port} 监听（代理连不上），请检查端口占用或插件错误。",
+        }
+
+    other = _foreign_listener(port)
+    if other is not None:
+        stop_mitm_proxy()
+        return {
+            "started": False,
+            "error": f"端口 {port} 已被另一个进程占用（pid={other}），抓包代理没有启动。"
+                     "请结束该进程，或用环境变量 SSL_MITM_LISTEN_PORT 换一个端口。",
         }
 
     log.info("mitmdump 已启动 port=%s", port)

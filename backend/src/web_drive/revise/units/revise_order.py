@@ -17,6 +17,7 @@ Mercari 在售商品修改：用同步/自动化专用无头 profile（mercari_{
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -33,7 +34,7 @@ from ...delete.units.delete_order import (
 )
 from ....use_mercari.sync.sync_progress import make_sync_reporter
 from . import revise_fields as rf
-from .revise_relink import embed_mgmt_images, relink_after_revise, relink_local_from_item_get
+from .revise_relink import prepare_revise_images, relink_after_revise, relink_local_from_item_get
 
 log = logging.getLogger(__name__)
 
@@ -313,19 +314,8 @@ async def revise_mercari_item(
     # 不能等删光了编辑页上的旧图才发现新图凑不齐。
     local_images: Optional[List[str]] = None
     if image_urls is not None:
-        local_images = []
-        for u in image_urls:
-            lp = rf.resolve_revise_image(str(u or "").strip())
-            if not lp:
-                rf.cleanup_temp_images(local_images)
-                raise ValueError(f"图片无法读取：{u}")
-            local_images.append(lp)
-        if mgmt_inventory_id is not None:
-            raw_images = local_images
-            try:
-                local_images = embed_mgmt_images(raw_images, int(mgmt_inventory_id))
-            finally:
-                rf.cleanup_temp_images(raw_images)
+        # 下载 + 嵌码都是同步的，放线程里跑，别占住事件循环
+        local_images = await asyncio.to_thread(prepare_revise_images, image_urls, mgmt_inventory_id)
 
     auto_key = mercari_automation_key(account_id)
     edit_url = build_sell_edit_url(item_id)

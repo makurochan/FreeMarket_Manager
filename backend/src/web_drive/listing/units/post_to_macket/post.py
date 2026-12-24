@@ -7,8 +7,9 @@ import re
 import time
 import urllib.request
 from typing import Any, Dict, List, Optional, Sequence
+from .....temp_files import cleans_temp_files
 from ._constants import DEFAULT_ELEMENT_TIMEOUT_MS, DEFAULT_PAGE_LOAD_TIMEOUT_MS, DESCRIPTION_TEXTAREA_XPATH, NAME_INPUT_XPATH, PHOTO_ADD_BUTTON_XPATH, SALE_ELEMENT_TIMEOUT_MS, SELL_CREATE_URL, SUBMIT_BUTTON_TEXTS, SUBMIT_CONFIRM_TIMEOUT_MS, SWITCH_INPUT_XPATH
-from ._helpers import ListingAborted, _abort_listing, _click_by_texts, _make_listing_progress_reporter, _react_set_input, _react_set_textarea, _resolve_image_to_local
+from ._helpers import ListingAborted, _abort_listing, _click_by_texts, _make_listing_progress_reporter, _react_set_input, _react_set_textarea
 from ._sell_wizard import _ensure_left_sell_wizard, _retry_after_wizard_jump, _url_is_sell_wizard, _wait_post_category_for_delayed_sell_wizard
 from .fields_basic import _select_category, _select_condition, _set_sale_type_and_price
 from .fields_shipping import _select_shipping_method, _set_shipping_days, _set_shipping_from, _set_shipping_payer
@@ -16,6 +17,7 @@ from .fields_shipping import _select_shipping_method, _set_shipping_days, _set_s
 log = logging.getLogger(__name__)
 
 
+@cleans_temp_files
 async def post_to_market(
     manager: Any,
     account_key: str,
@@ -85,49 +87,21 @@ async def post_to_market(
             f"{time.monotonic() - t0:.1f}s [{current_step[0]}]{note} {url}"
         )
 
-    # ── 解析图片为本地路径 ───────────────────────────────────────────────── #
-    local_images: List[str] = []
-    for u in image_urls:
-        p = _resolve_image_to_local(u)
-        if p:
-            local_images.append(p)
-        else:
-            log.warning("无法解析图片路径，跳过: %s", u)
-
     from ....core.paths import mercari_account_key, mercari_id_from_account_key
+    from ._images import prepare_listing_images
 
     account_id = mercari_id_from_account_key(account_key)
     if account_id is None:
         raise ValueError(f"无效的 account_key: {account_key}")
     main_key = mercari_account_key(account_id)
 
-    # ── 专用出品首图：须在水印 / 管理暗码之前插入，暗码才会嵌进这张首图 ── #
-    if (dedicated_for or "").strip():
-        from ._dedicated_cover import prepend_dedicated_cover
-
-        report("dedicated_cover", "正在生成专用出品首图…")
-        local_images = prepend_dedicated_cover(local_images, dedicated_for, "mercari")
-
-    # ── 可选：为图片右下角 45° 叠加「头像 + 账号名 + 日期」水印（每次出品按需生成） ── #
-    if watermark and local_images:
-        from ._watermark import (
-            account_avatar_path,
-            apply_watermark_to_images,
-            build_watermark_text,
-        )
-
-        wm_text = build_watermark_text(account_id)
-        wm_avatar = account_avatar_path(account_id)
-        if wm_text or wm_avatar:
-            report("watermark", f"正在为 {len(local_images)} 张图片添加水印…")
-            local_images = apply_watermark_to_images(local_images, wm_text, wm_avatar)
-
-    # ── 左下角嵌入「管理暗码」（inventory.id，多件时右下角另嵌件数）：肉眼近不可见、程序可读 ── #
-    # 它是订单/在售反查库存的唯一依据（说明末尾不再写文本暗号），所以不跟可见水印开关走。
-    from ._mgmt_code import embed_listing_mgmt_codes
-
-    local_images = embed_listing_mgmt_codes(
-        local_images,
+    # ── 图片：本地化 / 专用首图 / 水印 / 管理暗码 ── #
+    local_images = await prepare_listing_images(
+        image_urls,
+        platform="mercari",
+        account_id=account_id,
+        watermark=watermark,
+        dedicated_for=dedicated_for,
         mgmt_inventory_id=mgmt_inventory_id,
         listing_qty=listing_qty,
         description=description,

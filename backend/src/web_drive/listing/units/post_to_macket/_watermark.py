@@ -15,6 +15,7 @@ import tempfile
 from datetime import datetime
 from typing import List, Optional, Sequence
 
+from src.temp_files import track
 from ._helpers import _resolve_image_to_local
 
 log = logging.getLogger(__name__)
@@ -119,6 +120,7 @@ def _download_avatar_with_ua(url: str) -> Optional[str]:
         if not body:
             return None
         tf = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
+        track(tf.name)
         tf.write(body)
         tf.close()
         return tf.name
@@ -268,6 +270,7 @@ def _watermark_one(src: str, text: str, avatar_path: Optional[str], Image, Image
         merged = Image.alpha_composite(im, overlay).convert("RGB")
 
         tf = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
+        track(tf.name)
         tf.close()
         merged.save(tf.name, format="JPEG", quality=92)
         return tf.name

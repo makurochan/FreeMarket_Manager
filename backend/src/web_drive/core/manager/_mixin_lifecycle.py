@@ -9,7 +9,20 @@ import threading
 from contextlib import asynccontextmanager
 from typing import Any, List
 from ..interactive_tab_state import save_snapshot_from_context
-from ._config import _DriveThreadState
+from ._config import log, _DriveThreadState
+
+
+def driver_dead(obj: Any) -> bool:
+    """Playwright 的 node 驱动进程是否已经没了。``obj`` 为 playwright 或 context。
+
+    驱动崩溃 / 被杀时 context 不会触发 close，``ctx.pages`` 也照样返回列表，只能看连接本身。
+    取的是内部属性，库升级后取不到就按「还活着」处理，回到原来的行为。
+    """
+    conn = getattr(getattr(obj, "_impl_obj", None), "_connection", None)
+    if getattr(conn, "_closed_error", None) is not None:
+        return True
+    proc = getattr(getattr(conn, "_transport", None), "_proc", None)
+    return getattr(proc, "returncode", None) is not None
 
 
 class _LifecycleMixin:
@@ -150,6 +163,12 @@ class _LifecycleMixin:
     async def _ensure_playwright(self, s: _DriveThreadState) -> Any:
         running = asyncio.get_running_loop()
         self._drop_stale_playwright(s, running)
+        if s.playwright is not None and driver_dead(s.playwright):
+            # 不丢掉的话之后每次启动浏览器都失败，直到重启后端
+            log.warning("[web_drive] Playwright 驱动进程已退出，重新启动")
+            s.playwright = None
+            s.contexts.clear()
+            s.session_meta.clear()
 
         if s.playwright is None:
             try:

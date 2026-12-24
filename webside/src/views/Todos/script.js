@@ -1,6 +1,7 @@
 import { defineComponent, watch, computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
+import { useLatest } from '@/composables/useLatest.js'
 import { ElMessage } from '@/utils/notify'
 import { ArrowLeft, ArrowRight, Loading, Minus, Printer, Setting } from '@element-plus/icons-vue'
 import { todosApi, costRecordApi, costExpenseApi, orderApi, shopAccountApi, TASK_TYPES, newClientToken } from '@/api'
@@ -830,7 +831,33 @@ export default defineComponent({
       }
     }
 
-    /** 发货成功后：把所选包材写入关联订单，并把关联订单的待出库明细逐条出库 */
+    /** 向导里选的包材：同种按选择次数合并为数量；none = 显式选了「不选择包材」 */
+    async function collectShipPackaging() {
+      const counts = new Map()
+      let none = false
+      for (const r of shipPackagingRows.value || []) {
+        const name = String(r?.item_name || '').trim()
+        if (!name) continue
+        if (name === PACKAGING_ITEM_NONE) {
+          none = true
+          continue
+        }
+        counts.set(name, (counts.get(name) || 0) + 1)
+      }
+      // 先确保包材选项已加载，否则取不到 meta.amount 会导致单价缺失 / 同步失败
+      if (counts.size && !(packagingItemsOptions.value || []).length) {
+        await loadPackagingItemOptions()
+      }
+      const items = [...counts].map(([name, qty]) => ({
+        item_name: name,
+        quantity: qty,
+        unit_price: Number(selectedPackagingMeta(name)?.amount || 0),
+      }))
+      return { items, none: none && !items.length }
+    }
+
+    /** 发货成功后：把所选包材写入关联订单，并把关联订单的待出库明细逐条出库。
+     *  可重复执行：包材按单「设定」而不是累加，出库只碰还没出的行——任务失败后换设备 / 刷新再发也不会多记。 */
     async function commitShipPackagingAndOutbound() {
       const nos = [...new Set((invMatch.order_nos || []).map((x) => String(x || '').trim()).filter(Boolean))]
       const itemId = String(currentRow.value?.item_id || '').trim()
@@ -847,46 +874,30 @@ export default defineComponent({
           }
         }
       }
-      // 1) 同步包材到订单（与 /#/orders 二级列表一致）。同种包材按选择次数合并为数量
-      const counts = new Map()
-      let hasNone = false
-      for (const r of shipPackagingRows.value || []) {
-        const name = String(r?.item_name || '').trim()
-        if (!name) continue
-        if (name === PACKAGING_ITEM_NONE) {
-          hasNone = true
-          continue
-        }
-        counts.set(name, (counts.get(name) || 0) + 1)
-      }
-      // 同步前确保包材选项已加载，否则取不到 meta.amount 会导致单价缺失 / 同步失败
-      if (counts.size && !(packagingItemsOptions.value || []).length) {
-        await loadPackagingItemOptions()
-      }
+      // 1) 同步包材到订单（与 /#/orders 二级列表一致）
+      const { items, none: hasNone } = await collectShipPackaging()
       let packFail = 0
-      if (counts.size) {
-        for (const ono of nos) {
-          for (const [name, qty] of counts) {
+      if (items.length) {
+        // 单价取库存包材配置金额；取不到（选项未加载/该包材已下架）时
+        // 不能悄悄按 ¥1 记账——计入失败，让用户到订单页手动补记
+        if (items.some((it) => !(it.unit_price > 0))) {
+          packFail += 1
+          console.error('[包材同步] 单价缺失（包材选项未加载或该包材已不存在）', items)
+        } else {
+          for (const ono of nos) {
             try {
-              const meta = selectedPackagingMeta(name)
-              // 单价取库存包材配置金额；取不到（选项未加载/该包材已下架或库存归零）时
-              // 不能悄悄按 ¥1 记账——计入失败并跳过，让用户到订单页手动补记
-              const unitPrice = Number(meta?.amount || 0)
-              if (!(unitPrice > 0)) {
-                packFail += 1
-                console.error('[包材同步] 单价缺失（包材选项未加载或该包材已不存在）', ono, name)
-                continue
-              }
-              await costExpenseApi.create({ order_no: ono, item_name: name, quantity: qty, unit_price: unitPrice })
+              await costExpenseApi.setShipPackaging({ order_no: ono, items })
             } catch (e) {
               packFail += 1
-              console.error('[包材同步]', ono, name, e?.response?.data?.detail || e?.message || e)
+              console.error('[包材同步]', ono, e?.response?.data?.detail || e?.message || e)
             }
           }
         }
       } else if (hasNone) {
         for (const ono of nos) {
           try {
+            // 上一次发货失败前记过包材的话先撤掉
+            await costExpenseApi.setShipPackaging({ order_no: ono, items: [] })
             await orderApi.waivePackaging({ order_no: ono })
           } catch (e) {
             packFail += 1
@@ -1385,9 +1396,14 @@ export default defineComponent({
     }
 
     /** 取一页待办；顺带刷新总条数 */
+    const latestTotal = useLatest()
+    const latestList = useLatest()
+    const latestChipCounts = useLatest()
+
     async function fetchTodosPage(p, size) {
+      const isLatest = latestTotal()
       const res = await todosApi.list({ ...baseListParams(), page: p, page_size: size })
-      total.value = Number(res?.total || 0)
+      if (isLatest()) total.value = Number(res?.total || 0)
       return Array.isArray(res?.items) ? res.items : []
     }
 
@@ -1408,8 +1424,9 @@ export default defineComponent({
 
     async function loadChipCounts() {
       try {
+        const isLatest = latestChipCounts()
         const res = await todosApi.chipCounts(countParams())
-        chipCounts.value = res?.counts || {}
+        if (isLatest()) chipCounts.value = res?.counts || {}
       } catch {
         /* 计数失败不影响列表，保留上一次的数字 */
       }
@@ -1426,15 +1443,17 @@ export default defineComponent({
           ElMessage.error(e?.message || t('todos.loadFailed'))
         }
       } else {
+        const isLatest = latestList()
         loading.value = true
         try {
           const res = await todosApi.list(listParams())
+          if (!isLatest()) return
           list.value = res?.items || []
           total.value = Number(res?.total || 0)
         } catch (e) {
           ElMessage.error(e?.message || t('todos.loadFailed'))
         } finally {
-          loading.value = false
+          if (isLatest()) loading.value = false
         }
       }
       loadChipCounts()
@@ -1852,7 +1871,7 @@ export default defineComponent({
     /** 重新扫码：用库里那张照片 + 已解出的码重跑发货任务，不必重拍。
      *  扫码失败其实极少是码没读出来（读不出的照片在提交时就被 400 挡回去了），断的是它后面
      *  那一段：开浏览器、进扫描页、发通知。对着同一张贴纸再拍一次纯属白费操作。
-     *  包材与出库在首次提交时已记账（shipCommittedIds），这里不再重复记。 */
+     *  包材与出库在首次提交时已记账，这里不再重复记。 */
     const shipQrRetrying = ref(false)
     async function onRetryShipQr() {
       const id = currentRow.value?.id
@@ -2592,15 +2611,11 @@ export default defineComponent({
           client_token: newClientToken(),
         })
         ElMessage.success(t('tasks.enqueued'))
-        // 包材消耗与出库照记（与煤炉入队同一口径）；Set 防止重复提交时重复记账
-        if (!shipCommittedIds.has(row.id)) {
-          shipCommittedIds.add(row.id)
-          try {
-            await commitShipPackagingAndOutbound()
-          } catch {
-            shipCommittedIds.delete(row.id)
-            ElMessage.warning(t('todos.packagingSyncFailed'))
-          }
+        // 包材消耗与出库照记（与煤炉入队同一口径）；重复提交不会重复记，见 commitShipPackagingAndOutbound
+        try {
+          await commitShipPackagingAndOutbound()
+        } catch {
+          ElMessage.warning(t('todos.packagingSyncFailed'))
         }
         shippingDialogVisible.value = false
         // 必须放在记账之后：onDetailDialogClose 会清空 currentRow / invMatch
@@ -2639,15 +2654,11 @@ export default defineComponent({
           client_token: newClientToken(),
         })
         ElMessage.success(t('todos.yahoo.shipQueued'))
-        // 包裹已实际打包寄出，包材消耗与出库照记；用 Set 防止重拍重提时重复记账
-        if (!shipCommittedIds.has(row.id)) {
-          shipCommittedIds.add(row.id)
-          try {
-            await commitShipPackagingAndOutbound()
-          } catch {
-            shipCommittedIds.delete(row.id)
-            ElMessage.warning(t('todos.packagingSyncFailed'))
-          }
+        // 包裹已实际打包寄出，包材消耗与出库照记；重拍重提不会重复记，见 commitShipPackagingAndOutbound
+        try {
+          await commitShipPackagingAndOutbound()
+        } catch {
+          ElMessage.warning(t('todos.packagingSyncFailed'))
         }
         resetQrScanState()
         shippingDialogVisible.value = false
@@ -2868,7 +2879,13 @@ export default defineComponent({
       const wantScanQr = !!opt.auto_finish_no_facility
 
       if (shipFlowChange.value) {
-        await submitChangeShipping({ class_text: classText, facility: shippingFacility.value })
+        if (!(await validatePackagingBeforeShip())) return
+        // 寄件方式与包材由任务在重新出码成功后更新：没换成的话订单上还该是原来的
+        await submitChangeShipping({
+          class_text: classText,
+          facility: shippingFacility.value,
+          packaging: await collectShipPackaging(),
+        })
         return
       }
 
@@ -2913,15 +2930,11 @@ export default defineComponent({
           { t },
         )
         if (!task) return
-        // 包材消耗与出库照记（与扫码入队同一口径）；Set 防止重复提交时重复记账
-        if (!shipCommittedIds.has(row.id)) {
-          shipCommittedIds.add(row.id)
-          try {
-            await commitShipPackagingAndOutbound()
-          } catch {
-            shipCommittedIds.delete(row.id)
-            ElMessage.warning(t('todos.packagingSyncFailed'))
-          }
+        // 包材消耗与出库照记（与扫码入队同一口径）；重复提交不会重复记，见 commitShipPackagingAndOutbound
+        try {
+          await commitShipPackagingAndOutbound()
+        } catch {
+          ElMessage.warning(t('todos.packagingSyncFailed'))
         }
         shippingDialogVisible.value = false
         // 必须放在记账之后：onDetailDialogClose 会清空 currentRow / invMatch
@@ -2944,14 +2957,16 @@ export default defineComponent({
     const qrSubmitting = ref(false)
     /** 待随照片一起提交的尺寸/发货地点（ゆうパケットポスト系走后台任务，前台不预先提交） */
     const qrPendingSelection = ref(null)
-    /** 已记过包材/出库的待办 id：重拍重提时不重复记账 */
-    const shipCommittedIds = new Set()
     /** 拍照分辨率上限：够二维码识别，又不至于让上传体积失控 */
     const QR_SHOT_MAX_W = 1440
     let qrCamStream = null
     let qrShotCanvas = null
 
+    // 摄像头启动途中关掉弹窗时流还没到手；每次 stop 换号，到手时号变了就当场停掉，否则指示灯一直亮
+    let qrCamSeq = 0
+
     function stopQrCamera() {
+      qrCamSeq += 1
       if (qrCamStream) {
         try {
           qrCamStream.getTracks().forEach((tr) => tr.stop())
@@ -2967,12 +2982,18 @@ export default defineComponent({
 
     async function openQrCamera() {
       qrCamError.value = ''
+      const seq = qrCamSeq
       await nextTick()
       try {
-        qrCamStream = await navigator.mediaDevices.getUserMedia({
+        const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
           audio: false,
         })
+        if (seq !== qrCamSeq) {
+          stream.getTracks().forEach((tr) => tr.stop())
+          return
+        }
+        qrCamStream = stream
         if (qrVideoEl.value) {
           qrVideoEl.value.srcObject = qrCamStream
           try {
@@ -2980,6 +3001,7 @@ export default defineComponent({
           } catch { /* 自动播放可能被拦截，muted + playsinline 一般可行 */ }
         }
       } catch (e) {
+        if (seq !== qrCamSeq) return
         qrCamError.value = e?.message || String(e)
         ElMessage.error(t('todos.cameraOpenFailed'))
       }
@@ -3041,16 +3063,11 @@ export default defineComponent({
           client_token: newClientToken(),
         })
         ElMessage.success(t('tasks.enqueued'))
-        // 包裹已实际打包寄出，包材消耗与出库照记；用 Set 防止重拍重提时重复记账
-        if (!shipCommittedIds.has(id)) {
-          shipCommittedIds.add(id)
-          try {
-            await commitShipPackagingAndOutbound()
-          } catch {
-            // 记账整体失败：撤销防重标记（重拍重提还能记），并显式提醒手动处理
-            shipCommittedIds.delete(id)
-            ElMessage.warning(t('todos.packagingSyncFailed'))
-          }
+        // 包裹已实际打包寄出，包材消耗与出库照记；重拍重提不会重复记，见 commitShipPackagingAndOutbound
+        try {
+          await commitShipPackagingAndOutbound()
+        } catch {
+          ElMessage.warning(t('todos.packagingSyncFailed'))
         }
         resetQrScanState()
         shippingDialogVisible.value = false
@@ -3329,7 +3346,7 @@ export default defineComponent({
       const row = currentRow.value
       if (!row?.id) return
       if (!isYahoo.value) {
-        openShipFlow({ target: 'mercari', withPackaging: false, change: true })
+        openShipFlow({ target: 'mercari', withPackaging: true, change: true })
         return
       }
       // 发码后的発送場所选项只有重抓过详情才有（旧缓存里没有），缺就先抓一次

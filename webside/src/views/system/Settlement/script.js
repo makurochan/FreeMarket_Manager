@@ -258,12 +258,16 @@ export default defineComponent({
       }
     })
 
+    const fixedFeesLoaded = ref(false)
     async function loadFixedFees() {
       try {
         const res = await settlementApi.fixedFees()
         fixedFees.value = Array.isArray(res?.items) ? res.items : []
+        fixedFeesLoaded.value = true
       } catch {
+        // 没取到 ≠ 没有固定费：不标记已加载，保存时会拦下（否则这一期少扣固定费，重新结算也补不回来）
         fixedFees.value = []
+        fixedFeesLoaded.value = false
       }
     }
 
@@ -353,12 +357,19 @@ export default defineComponent({
       return { start, end }
     }
 
+    // 当前表里的金额对应的区间：保存只认它，不现取日期框（换了日期、新数据还没回来时两者对不上）
+    let loadedRange = null
+    let loadSeq = 0
+
     async function load() {
       if (dateRange.value?.length !== 2) return
+      const seq = ++loadSeq
+      loaded.value = false
       loading.value = true
+      const params = rangeSeconds()
       try {
-        const params = rangeSeconds()
         const res = await settlementApi.summary(params)
+        if (seq !== loadSeq) return
         rows.value = Array.isArray(res?.rows) ? res.rows : []
         overall.value = res?.overall || overall.value
         assignedNet.value = Number(res?.assigned_net_income || 0)
@@ -369,9 +380,13 @@ export default defineComponent({
           nextRatio[key] = Object.prototype.hasOwnProperty.call(ratioMap.value, key) ? ratioMap.value[key] : null
         }
         ratioMap.value = nextRatio
+        loadedRange = params
         loaded.value = true
+      } catch (e) {
+        if (seq === loadSeq) rows.value = []
+        throw e
       } finally {
-        loading.value = false
+        if (seq === loadSeq) loading.value = false
       }
     }
 
@@ -381,6 +396,8 @@ export default defineComponent({
         load()
         return
       }
+      loadSeq += 1
+      loading.value = false
       rows.value = []
       loaded.value = false
     })
@@ -460,8 +477,13 @@ export default defineComponent({
         ElMessage.warning(t('system.settlementQueryFirst'))
         return
       }
+      if (!fixedFeesLoaded.value) {
+        ElMessage.error(t('system.settlementFixedFeeNotLoaded'))
+        loadFixedFees()
+        return
+      }
       const payload = {
-        ...rangeSeconds(),
+        ...loadedRange,
         exchange_rate: hasRate.value ? rate.value : null,
         settlement_fee_rate: Math.max(0, Number(feeRate.value) || 0),
         // 结算固定费快照（沿用旧「耗材」字段名）

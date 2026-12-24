@@ -8,6 +8,7 @@ import os
 import tempfile
 from typing import Any, Callable, Dict, NoReturn, Optional, Sequence
 from src.app_paths import backend_root_str
+from src.temp_files import track
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ def _materialize_remote(rel_path: str, filename: str) -> Optional[str]:
     ext = os.path.splitext(filename)[1] or ".jpg"
     try:
         tf = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
+        track(tf.name)
         tf.write(content)
         tf.close()
     except OSError as exc:
@@ -74,6 +76,7 @@ def _resolve_image_to_local(url_or_path: str, *, allow_abs: bool = False) -> Opt
         try:
             data, ctype = fetch_image(s, max_bytes=20 * 1024 * 1024, timeout=20)
             tf = tempfile.NamedTemporaryFile(delete=False, suffix="." + ext_from_url_or_type(s, ctype))
+            track(tf.name)
             with tf:
                 tf.write(data)
             return tf.name

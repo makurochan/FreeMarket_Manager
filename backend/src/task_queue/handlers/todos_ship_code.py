@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from .. import progress
+from .. import progress, store
 from .todos import _close_todo_browser
 
 
@@ -85,6 +85,7 @@ async def handle_ship_code(task: Dict[str, Any]) -> Dict[str, Any]:
                     await confirm_change_shipping_method(
                         todo_id, method_category=method_category, progress_job_id=jid
                     )
+                    store.drop_payload_key(task["id"], "method_category")
                 return await confirm_shipping_selection(
                     todo_id, class_text, facility, generate_code=True, progress_job_id=jid
                 )

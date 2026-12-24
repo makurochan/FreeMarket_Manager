@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any, Dict
@@ -27,6 +28,27 @@ from ..todos_models import ShippingQrRetryRequest
 from .qr_photo import decode_qr, load_photo_data_url, mark_shipping
 
 log = logging.getLogger(__name__)
+
+
+def pending_method_category(todo_id: int) -> str:
+    """上一次扫码任务里还没做成的「换配送方式」；换成功的任务已把它从参数里去掉。
+    重扫不带上它，就会在旧配送方式的尺寸表里找新方式的尺寸，每次都失败。"""
+    from .....db_manage.database import DatabaseManager
+    from .....task_queue.registry import TODOS_SHIPPING_QR
+
+    rows = DatabaseManager().execute_query(
+        "SELECT [payload] FROM [task_queue] WHERE [task_type] = ? AND [payload] LIKE ? "
+        "ORDER BY [id] DESC LIMIT 50",
+        (TODOS_SHIPPING_QR, f'%"todo_id"%{int(todo_id)}%'),
+    )
+    for (raw,) in rows or []:
+        try:
+            payload = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            continue
+        if int(payload.get("todo_id") or 0) == int(todo_id):
+            return str(payload.get("method_category") or "").strip()
+    return ""
 
 
 def _abs_photo_path(web_path: str) -> str:
@@ -110,6 +132,9 @@ async def retry_shipping_qr(
         "facility": None,
         "order_no": str(getattr(todo, "item_id", "") or "").strip(),
     }
+    method_category = pending_method_category(int(todo_id))
+    if method_category:
+        payload["method_category"] = method_category
     if platform == "yahoo":
         payload.update(_yahoo_payload_fields(todo, req, qr_text))
     if req.timeout_sec:

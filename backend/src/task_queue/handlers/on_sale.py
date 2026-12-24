@@ -10,6 +10,7 @@ import logging
 from typing import Any, Dict
 
 from .. import progress
+from ._outcome import check_accounts
 
 log = logging.getLogger(__name__)
 
@@ -28,9 +29,10 @@ async def handle_sync(task: Dict[str, Any]) -> Dict[str, Any]:
     token = await begin_waiting("task", LABEL_FULL)
     try:
         async with progress.bridge(task["id"], "on_sale") as jid:
-            return await sync_on_sale_core(account_ids=account_ids, progress_job_id=jid)
+            result = await sync_on_sale_core(account_ids=account_ids, progress_job_id=jid)
     finally:
         lock_end(token)
+    return check_accounts(result, "在售同步")
 
 
 async def handle_full_update(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -47,11 +49,12 @@ async def handle_full_update(task: Dict[str, Any]) -> Dict[str, Any]:
     token = await begin_waiting("task", LABEL_FULL)
     try:
         async with progress.bridge(task["id"], "on_sale") as jid:
-            return await full_update_on_sale_core(
+            result = await full_update_on_sale_core(
                 account_ids=account_ids, progress_job_id=jid
             )
     finally:
         lock_end(token)
+    return check_accounts(result, "全量更新")
 
 
 async def handle_revise(task: Dict[str, Any]) -> Dict[str, Any]:

@@ -7,9 +7,8 @@
 """
 from fastapi import APIRouter
 
-from .units.transactions_handler import create_transaction, list_transactions
+from .units.transactions_handler import list_transactions
 
 router = APIRouter()
 
 router.add_api_route("", list_transactions, methods=["GET"])
-router.add_api_route("", create_transaction, methods=["POST"])

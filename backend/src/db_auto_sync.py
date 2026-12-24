@@ -2,13 +2,16 @@
 """同步库：把当前库「整库覆盖」到另一个 MySQL（即数据库备份）。
 
 开启自动同步后每隔 N 分钟（30 / 60 / …）执行一次；系统配置页「立即同步」随时手动执行一次，
-两者走同一个执行体与 ``migrate.migrate``（删表 → 按模型重建 → 回填 → 逐表校验行数）。
+两者走同一个执行体与 ``migrate.migrate``（拷进暂存表 → 逐表校验行数 → 一次性换上）。
 
 配置存 ``system.db``（与 MySQL 连接参数同处），不进业务库：热切换 / 切后端后照样在，
 也不会被一起备份到目标库里去。
 
-执行期间持全局 ``sync_lock``，避免拷贝中源库被改出自相矛盾的快照。
+执行期间持全局 ``sync_lock``（数据本身在一个一致快照里读，见 ``migrate._SnapshotSource``）。
 锁被其他同步占着时**本轮跳过、下一个 tick 再试**，不排队等，也不算一次失败。
+
+自动同步**只认开启它时的那个源库**：之后切到别的库（SQLite / 测试库 / 新建的空库），定时同步自动
+暂停，切回来再继续；否则会拿另一个库的数据把备份整个覆盖掉。想改由新库同步就重新保存一次设置。
 
 「目标不能是当前正在使用的库」在**每次执行时**重新判断，而不是只在保存时：
 保存之后还可能热切换到那个库，那时再覆盖它就是边读边删。
@@ -35,6 +38,7 @@ _KEY_SYNC_TARGET = "db_sync_target"
 _KEY_SYNC_ENABLED = "db_sync_enabled"
 _KEY_SYNC_INTERVAL = "db_sync_interval_min"
 _KEY_SYNC_LAST = "db_sync_last"
+_KEY_SYNC_SOURCE = "db_sync_source"  # 保存设置时连着的库（target_guard.running_identity）
 
 _running = False  # 同步库是否正在执行（进程内；定时与「立即同步」共用，防止叠跑）
 
@@ -122,8 +126,29 @@ def get_sync_settings() -> Dict[str, Any]:
 def save_sync_settings(enabled: bool, interval_min: int) -> None:
     if interval_min not in SYNC_INTERVAL_OPTIONS:
         raise ValueError(f"不支持的同步间隔：{interval_min} 分钟")
+    from .db_manage.target_guard import running_identity
+
+    db_settings.set_setting(_KEY_SYNC_SOURCE, running_identity())
     db_settings.set_setting(_KEY_SYNC_INTERVAL, str(int(interval_min)))
     db_settings.set_setting(_KEY_SYNC_ENABLED, "1" if enabled else "0")
+
+
+def paused_reason() -> Optional[str]:
+    """自动同步现在该不该停：当前库不是开启时的那个 → 返回原因。旧设置没记过源库，认当前这个。"""
+    from .db_manage.target_guard import UnsafeTargetError, assert_settings_applied, running_identity
+
+    try:
+        assert_settings_applied()
+    except UnsafeTargetError as e:
+        return str(e)
+    current = running_identity()
+    source = db_settings.get_setting(_KEY_SYNC_SOURCE)
+    if not source:
+        db_settings.set_setting(_KEY_SYNC_SOURCE, current)
+        return None
+    if source != current:
+        return "当前数据库不是开启自动同步时的那个，已暂停，以免覆盖备份；要改用当前库同步请重新保存设置"
+    return None
 
 
 def get_last_run() -> Dict[str, Any]:
@@ -135,7 +160,8 @@ def sync_status() -> Dict[str, Any]:
     last = get_last_run()
     last_at = last.get("at")
     next_at = None
-    if s["enabled"]:
+    paused = paused_reason() if s["enabled"] else None
+    if s["enabled"] and not paused:
         next_at = (float(last_at) + s["interval_min"] * 60) if last_at else time.time()
     return {
         **s,
@@ -143,8 +169,8 @@ def sync_status() -> Dict[str, Any]:
         "target": public_target(),
         "running": _running,
         "last_at": last_at,
-        "last_ok": last.get("ok"),
-        "last_message": last.get("message") or "",
+        "last_ok": False if paused else last.get("ok"),
+        "last_message": paused or last.get("message") or "",
         "last_duration_sec": last.get("duration_sec"),
         "next_at": next_at,
     }
@@ -164,12 +190,14 @@ class SyncBusy(RuntimeError):
 
 def assert_not_active_db(target: Dict[str, Any]) -> None:
     """目标不能是当前正在使用的库（同 host/port/库名），否则边读边覆盖会损坏数据。"""
-    if db_settings.get_active_backend() != "mysql":
+    from .db_manage.database import DatabaseManager
+
+    cur = DatabaseManager().dialect
+    if cur.name != "mysql":
         return
-    cur = db_settings.get_mysql_config()
-    if (str(target["host"]).strip() == str(cur["host"]).strip()
-            and int(target["port"]) == int(cur["port"])
-            and str(target["database"]).strip() == str(cur["database"]).strip()):
+    if (str(target["host"]).strip() == str(cur.host).strip()
+            and int(target["port"]) == int(cur.port)
+            and str(target["database"]).strip() == str(cur.database).strip()):
         raise TargetIsActiveDb("目标不能是当前正在使用的库")
 
 
@@ -276,12 +304,19 @@ def _due() -> bool:
 async def db_auto_sync_loop() -> None:
     """后台循环：每 30 秒看一次是否到期。设置改动随时生效，无需重启。"""
     await asyncio.sleep(_INITIAL_DELAY_SEC)
+    warned: Optional[str] = None
     while True:
         try:
             if not _running and _due():
-                res = await run_sync_once()
-                if res.get("skipped"):
-                    log.info("[db_sync] 本轮跳过：%s", res.get("message"))
+                paused = await asyncio.to_thread(paused_reason)
+                if paused:
+                    if paused != warned:
+                        _write_log("warning", f"自动同步已暂停：{paused}")
+                else:
+                    res = await run_sync_once()
+                    if res.get("skipped"):
+                        log.info("[db_sync] 本轮跳过：%s", res.get("message"))
+                warned = paused
         except Exception:  # noqa: BLE001
             log.exception("[db_sync] 自动同步循环异常")
         await asyncio.sleep(_TICK_SEC)

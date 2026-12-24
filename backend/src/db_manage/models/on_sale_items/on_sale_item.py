@@ -302,7 +302,7 @@ class OnSaleItemModel(BaseModel):
                 "not_null": True,
                 "default": 0,
             },
-            # 库存计数幂等标记：1=该 listing 当前已占用绑定库存 1 个「在售」名额
+            # 库存计数幂等标记：1=该 listing 当前已占用绑定库存的「在售」名额（一条挂牌含 N 件则占 N）
             # （上架时 0→1 并 库存-1/在售+1；下架/售出时回退并置 0）。
             # 注意：仅由 inventory_counters 维护，mercari_list_item_to_row 不写此列，
             # 故 upsert 同步不会重置它（_update 只写变化字段）。
@@ -311,7 +311,8 @@ class OnSaleItemModel(BaseModel):
                 "not_null": True,
                 "default": 0,
             },
-            # counted_on_sale=1 时「实际被 +1 在售」的库存 id 记录（JSON 数组，如 [3] 或 [3,7]）。
+            # counted_on_sale=1 时「实际被计入在售」的库存 id 记录（JSON 数组，如 [3] 或 [3,7]；
+            # 一条挂牌含 N 件时 id 重复 N 次，如 [3,3,3]）。
             # 用于换绑（说明改指向其他库存）/解绑时把 -1 精确退回当初 +1 的库存，
             # 而非退给当前绑定的库存。NULL=旧数据，回退按当前绑定处理。仅由 inventory_counters 维护。
             "counted_inventory_ids": {

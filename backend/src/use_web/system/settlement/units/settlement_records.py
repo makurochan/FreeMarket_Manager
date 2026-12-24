@@ -12,7 +12,7 @@ from pydantic import BaseModel as PydModel
 from .....auth import require_auth
 from .....db_manage.database import DatabaseManager
 from .....db_manage.models.system.settlement_record import SettlementRecordModel
-from .pending_items import bind_items_to_settlement, unbind_settlement_items
+from .pending_items import assert_items_unsettled, bind_items_to_settlement, unbind_settlement_items
 from .settlement_orders import collect_order_rows
 
 _db = DatabaseManager()
@@ -116,15 +116,15 @@ def save_settlement(
         detail_json=json.dumps(detail, ensure_ascii=False),
         operator=auth.get("username"),
     )
+    item_ids = [it.get("id") for it in (body.equipments or [])]
     with _save_lock:
+        assert_items_unsettled(item_ids)
         if _overlaps(start, end):
             raise HTTPException(status_code=409, detail="所选日期区间与已结算记录重叠，请重新选择")
         if not rec.save():
             raise HTTPException(status_code=500, detail="保存结算记录失败")
         # 计入本次的待结算物品标记为已结算：绑定的正是快照里的那几行
-        bind_items_to_settlement(
-            [it.get("id") for it in (body.equipments or [])], rec.id
-        )
+        bind_items_to_settlement(item_ids, rec.id)
     return {"ok": True, "id": rec.id}
 
 

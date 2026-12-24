@@ -4,31 +4,6 @@ from pydantic import BaseModel as PydanticModel
 from typing import List, Optional
 
 
-class OrderCreate(PydanticModel):
-    order_no: str
-    order_date: int
-    order_updated_at: Optional[int] = None
-    purchase_time: Optional[int] = None
-    packed_at: Optional[int] = None
-    shipped_at: Optional[int] = None
-    completed_at: Optional[int] = None
-    customer_name: Optional[str] = None
-    data_user: Optional[str] = None
-    status: str = "pending"
-    amount: int
-    service_fee: Optional[int] = None
-    net_income: Optional[int] = None
-    carrier_display_name: Optional[str] = None
-    request_class_display_name: Optional[str] = None
-    shipping_fee: Optional[int] = None
-    tracking_no: Optional[str] = None
-    ship_confirm_code: Optional[str] = None
-    transaction_evidence_id: Optional[int] = None
-    remark: Optional[str] = None
-    description: Optional[str] = None
-    thumbnails: Optional[List[str]] = None
-
-
 class RefreshOrderInfoBody(PydanticModel):
     """单行刷新：transaction_evidences/get 回填，需指定卖家 ID 以选择对应煤炉账号。"""
 
@@ -60,31 +35,6 @@ class SendOrderMessageBody(PydanticModel):
     text: str
     data_user: Optional[str] = None
     progress_job_id: Optional[str] = None
-
-
-class OrderUpdate(PydanticModel):
-    order_no: Optional[str] = None
-    order_date: Optional[int] = None
-    order_updated_at: Optional[int] = None
-    purchase_time: Optional[int] = None
-    packed_at: Optional[int] = None
-    shipped_at: Optional[int] = None
-    completed_at: Optional[int] = None
-    customer_name: Optional[str] = None
-    data_user: Optional[str] = None
-    status: Optional[str] = None
-    amount: Optional[int] = None
-    service_fee: Optional[int] = None
-    net_income: Optional[int] = None
-    carrier_display_name: Optional[str] = None
-    request_class_display_name: Optional[str] = None
-    shipping_fee: Optional[int] = None
-    tracking_no: Optional[str] = None
-    ship_confirm_code: Optional[str] = None
-    transaction_evidence_id: Optional[int] = None
-    remark: Optional[str] = None
-    description: Optional[str] = None
-    thumbnails: Optional[List[str]] = None
 
 
 class OutboundStockOutBody(PydanticModel):

@@ -10,11 +10,12 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
+import { useLatest } from '@/composables/useLatest.js'
 import { purchaseUrl } from '@/utils/purchaseUrl.js'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '@/utils/notify'
 import { purchaseApi, shopAccountApi, proxyUserApi, TASK_TYPES } from '@/api/index.js'
-import { submitTask } from '@/utils/taskSubmit.js'
+import { submitTask, waitTask } from '@/utils/taskSubmit.js'
 import { mercariImageUrl } from '@/utils/mercariImage.js'
 import { formatUnixSecLocal } from '@/utils/timeDisplay.js'
 import { useViewModeStore } from '@/stores/viewMode.js'
@@ -185,9 +186,13 @@ export default defineComponent({
     }
 
     /** 取一页购入记录（按当前筛选条件）；顺带刷新总条数 */
+    const latestTotal = useLatest()
+    const latestList = useLatest()
+
     async function fetchPurchasePage(p, size) {
+      const isLatest = latestTotal()
       const res = await purchaseApi.list({ ...currentParams(), page: p, page_size: size })
-      total.value = Number(res?.total || 0)
+      if (isLatest()) total.value = Number(res?.total || 0)
       return res?.items || []
     }
 
@@ -203,13 +208,16 @@ export default defineComponent({
         else await reloadCardWindow()
         return
       }
+      const isLatest = latestList()
       loading.value = true
       try {
-        list.value = await fetchPurchasePage(page.value, pageSize.value)
+        const rows = await fetchPurchasePage(page.value, pageSize.value)
+        if (!isLatest()) return
+        list.value = rows
         // 换页 / 换筛选后旧的选中项已经不在眼前了，留着只会让计数对不上看到的东西
         batchSelectedIds.value = new Set()
       } finally {
-        loading.value = false
+        if (isLatest()) loading.value = false
       }
     }
 
@@ -273,14 +281,14 @@ export default defineComponent({
     })
 
     // 列表只带留言条数，正文按需拉一次；表格与卡片打开的是同一个弹窗，所以只有这一个入口
-    async function loadMessages(itemId) {
-      if (!itemId || messages[itemId]) return
+    async function loadMessages(itemId, force = false) {
+      if (!itemId || (messages[itemId] && !force)) return
       messagesLoading[itemId] = true
       try {
         const res = await purchaseApi.messages(itemId)
         messages[itemId] = Array.isArray(res?.messages) ? res.messages : []
       } catch {
-        messages[itemId] = []
+        if (!force) messages[itemId] = []
       } finally {
         messagesLoading[itemId] = false
       }
@@ -563,6 +571,19 @@ export default defineComponent({
     }
 
     // 单条重抓取引画面详情。同样走任务队列——它是一次浏览器自动化，不能挂在 HTTP 请求上。
+    let disposed = false
+    onBeforeUnmount(() => { disposed = true })
+
+    /** 发留言 / 获取详情都在后台任务里跑：跑完再重拉，弹窗开着这一笔就当场更新 */
+    async function reloadAfterTask(task, itemId) {
+      const done = await waitTask(task.id, { isAlive: () => !disposed })
+      if (disposed) return
+      if (done?.status !== 'success') return
+      await Promise.all([loadMessages(itemId, true), load()])
+      const fresh = list.value.find((r) => r.item_id === itemId)
+      if (fresh && detailRow.value?.item_id === itemId) detailRow.value = fresh
+    }
+
     // 以买家身份给卖家发留言：任务里发完顺带重抓取引详情（留言只认抓回来的那份）
     const messageSending = ref(false)
     async function sendMessage(row, text, done) {
@@ -572,9 +593,7 @@ export default defineComponent({
         const task = await submitTask(TASK_TYPES.PURCHASES_SEND_MESSAGE, { item_id: row.item_id, text }, { t })
         if (!task) return
         done?.()
-        // 留言缓存作废，发完后再打开详情就能看到新的一条
-        delete messages[row.item_id]
-        if (detailVisible.value && detailRow.value?.item_id === row.item_id) loadMessages(row.item_id)
+        reloadAfterTask(task, row.item_id)
       } finally {
         messageSending.value = false
       }
@@ -611,13 +630,8 @@ export default defineComponent({
 
     async function refreshDetail(row) {
       if (!row?.item_id) return
-      await submitTask(TASK_TYPES.PURCHASES_REFRESH_ONE, { item_id: row.item_id }, { t })
-      // 丢掉留言缓存，下次打开详情时重拉。按钮就在详情弹窗里，如果正开着这一笔，
-      // 光删不补会让留言栏当场变成「暂无留言」——先把现有的读回来。
-      delete messages[row.item_id]
-      if (detailVisible.value && detailRow.value?.item_id === row.item_id) {
-        loadMessages(row.item_id)
-      }
+      const task = await submitTask(TASK_TYPES.PURCHASES_REFRESH_ONE, { item_id: row.item_id }, { t })
+      if (task) reloadAfterTask(task, row.item_id)
     }
 
     onMounted(async () => {

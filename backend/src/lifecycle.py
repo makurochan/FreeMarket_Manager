@@ -12,11 +12,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from .db_manage.db_manager import init_database
 from .readiness import mark_ready
+from .use_web.login.units.login_handler import startup_seed_user
+
 
 def _env_enabled(name: str, default: str = "1") -> bool:
     return os.environ.get(name, default).strip().lower() not in ("0", "false", "no", "off")
@@ -175,6 +178,19 @@ async def _on_shutdown() -> None:
 
 
 def register_lifecycle(app: FastAPI) -> None:
-    """将启动/关闭事件处理器挂载到 app。"""
-    app.add_event_handler("startup", _on_startup)
-    app.add_event_handler("shutdown", _on_shutdown)
+    """将启动/关闭处理挂载到 app。
+
+    用 lifespan 而不是 startup / shutdown 事件：Starlette 1.0 起后者已移除。
+    设了 lifespan 后路由上登记的 startup 事件不会再触发，所以默认管理员种子也从这里调用。
+    """
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        startup_seed_user()
+        await _on_startup()
+        try:
+            yield
+        finally:
+            await _on_shutdown()
+
+    app.router.lifespan_context = _lifespan

@@ -241,7 +241,7 @@
                               size="small"
                               type="primary"
                               :loading="lineStockingKey === outboundLineKey(row.order_no, line.id)"
-                              :disabled="!canStockOutLine(line)"
+                              :disabled="!canStockOutLine(line, row)"
                             >
                               {{ t('orders.stockOut') }}
                             </el-button>
@@ -771,7 +771,7 @@
                             size="small"
                             type="primary"
                             :loading="lineStockingKey === outboundLineKey(form.order_no, ln.id)"
-                            :disabled="!canStockOutLine(ln)"
+                            :disabled="!canStockOutLine(ln, detailRow || form)"
                           >{{ t('orders.stockOut') }}</el-button>
                         </template>
                       </el-popconfirm>
@@ -1417,7 +1417,7 @@
             readonly
           />
         </el-form-item>
-        <el-form-item :label="t('inventory.splitQuantity')">
+        <el-form-item :label="t('orders.convertOwnerQuantity')">
           <el-input :model-value="String(convertOwnerContext.quantity)" disabled />
         </el-form-item>
         <el-form-item :label="t('orders.targetOwner')" required>

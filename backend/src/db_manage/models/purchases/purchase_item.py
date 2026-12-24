@@ -394,7 +394,9 @@ class PurchaseItemModel(BaseModel):
             "  AND COALESCE([detail_fetch_failures], 0) < ? "
             "  AND ([detail_synced_at] IS NULL "
             "       OR COALESCE([state], '') <> 'STATE_COMPLETED') "
-            "ORDER BY COALESCE([purchased_at], 0) DESC, [id] DESC"
+            # 最久没抓的先来（没抓过的最先）：每轮有上限，按购入时间排的话未完成的多于上限时，
+            # 较早的那些永远轮不到
+            "ORDER BY COALESCE([detail_synced_at], 0) ASC, COALESCE([purchased_at], 0) DESC, [id] DESC"
         )
         params: List[Any] = [int(account_id), int(max_failures)]
         if limit is not None:

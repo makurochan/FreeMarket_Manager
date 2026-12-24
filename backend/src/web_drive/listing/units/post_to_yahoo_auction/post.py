@@ -14,6 +14,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from .....temp_files import cleans_temp_files
 from ._constants import (
     AUCTION_COOKIE_DOMAINS,
     AUCTION_LOGIN_HINT,
@@ -217,54 +218,7 @@ async def run_form(
     return result
 
 
-def _prepare_images(
-    image_urls: Sequence[str],
-    *,
-    account_id: int,
-    watermark: bool,
-    dedicated_for: str,
-    mgmt_inventory_id: Optional[int],
-    listing_qty: int,
-    description: str,
-    report: Any,
-) -> List[str]:
-    """本地化 → 专用首图 → 水印 → 管理暗码，顺序与另外两个平台一致。"""
-    from ..post_to_macket._helpers import _resolve_image_to_local
-    from ..post_to_macket._mgmt_code import embed_listing_mgmt_codes
-
-    local_images: List[str] = []
-    for u in image_urls:
-        p = _resolve_image_to_local(u)
-        if p:
-            local_images.append(p)
-        else:
-            log.warning("无法解析图片路径，跳过: %s", u)
-    if (dedicated_for or "").strip():
-        from ..post_to_macket._dedicated_cover import prepend_dedicated_cover
-
-        report("dedicated_cover", "正在生成专用出品首图…")
-        local_images = prepend_dedicated_cover(local_images, dedicated_for, "yahoo")
-    if watermark and local_images:
-        from ..post_to_macket._watermark import (
-            account_avatar_path,
-            apply_watermark_to_images,
-            build_watermark_text,
-        )
-
-        wm_text = build_watermark_text(account_id)
-        wm_avatar = account_avatar_path(account_id)
-        if wm_text or wm_avatar:
-            report("watermark", f"正在为 {len(local_images)} 张图片添加水印…")
-            local_images = apply_watermark_to_images(local_images, wm_text, wm_avatar)
-    return embed_listing_mgmt_codes(
-        local_images,
-        mgmt_inventory_id=mgmt_inventory_id,
-        listing_qty=listing_qty,
-        description=description,
-        report=report,
-    )
-
-
+@cleans_temp_files
 async def post_to_yahoo_auction(
     manager: Any,
     account_key: str,
@@ -295,6 +249,7 @@ async def post_to_yahoo_auction(
     from ....core.manager import EdgeWebDriveManager
     from ....core.paths import mercari_account_key, mercari_id_from_account_key
     from ..post_to_macket._helpers import ListingAborted, _make_listing_progress_reporter
+    from ..post_to_macket._images import prepare_listing_images
 
     if not isinstance(manager, EdgeWebDriveManager):
         raise TypeError("manager 须为 EdgeWebDriveManager 实例")
@@ -308,8 +263,8 @@ async def post_to_yahoo_auction(
     main_key = mercari_account_key(account_id)
     report = _make_listing_progress_reporter((progress_job_id or "").strip() or None)
 
-    local_images = _prepare_images(
-        image_urls, account_id=account_id, watermark=watermark, dedicated_for=dedicated_for,
+    local_images = await prepare_listing_images(
+        image_urls, platform="yahoo", account_id=account_id, watermark=watermark, dedicated_for=dedicated_for,
         mgmt_inventory_id=mgmt_inventory_id, listing_qty=listing_qty,
         description=description, report=report,
     )

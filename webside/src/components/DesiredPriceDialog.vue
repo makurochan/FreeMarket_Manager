@@ -153,7 +153,7 @@ const props = defineProps({
   notificationId: { type: [Number, String], default: null },
 })
 
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'done'])
 
 const visible = computed({
   get: () => props.modelValue,
@@ -356,6 +356,7 @@ async function decide(offer, action) {
     if (!task) return
     submittedKeys.value = new Set([...submittedKeys.value, offer.key])
     if (offers.value.some((o) => o.status === 'PENDING' && !submittedKeys.value.has(o.key))) return
+    emit('done', task)
     onVisibleChange(false)
   } finally {
     acting.value = ''

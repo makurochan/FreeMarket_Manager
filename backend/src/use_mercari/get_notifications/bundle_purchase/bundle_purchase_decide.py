@@ -89,6 +89,15 @@ ELEMENT_TIMEOUT_MS = 15_000
 ACCEPT_CONFIRM_TIMEOUT_MS = 20_000
 PAGE_NAV_TIMEOUT_MS = 30_000
 PAGE_SETTLE_SEC = 0.8  # goto 之后留给 React 渲染的稳定期
+#: 点「依頼を断る」后等二次确认弹窗 / 结果文案的时间
+REJECT_CONFIRM_TIMEOUT_SEC = 8.0
+#: 重新打开请求页后，等终态文案出现的时间
+VERIFY_TIMEOUT_SEC = 6.0
+
+#: 拒绝的二次确认弹窗（同类的降价请求页有「依頼を断りますか？」，按钮也叫「依頼を断る」；
+#: 合并购买页未实测）。只在弹窗容器里找，免得又点到页面上的同名按钮
+_REJECT_DIALOG_SELECTOR = "[role='dialog'], [role='alertdialog'], [data-location*='dialog']"
+_REJECT_CONFIRM_TEXTS = (REJECT_BUTTON_TEXT, "断る", "確認する", "はい", "OK")
 
 
 async def _react_set_select(page: Any, xpath: str, value: str) -> bool:
@@ -265,6 +274,40 @@ async def _click_button_by_text(
     raise RuntimeError(f"未找到可点击的按钮文本: {text}: {last_exc}")
 
 
+async def _confirm_reject_if_asked(page: Any) -> Optional[str]:
+    """拒绝后若弹出二次确认就点掉，返回点到的文案；页面已显示结果或没有弹窗返回 None。"""
+    deadline = time.monotonic() + REJECT_CONFIRM_TIMEOUT_SEC
+    while time.monotonic() < deadline:
+        for text in _REJECT_CONFIRM_TEXTS:
+            loc = page.locator(_REJECT_DIALOG_SELECTOR).get_by_role("button", name=text, exact=True)
+            try:
+                if await loc.count() and await loc.last.is_visible():
+                    await loc.last.click(timeout=2000)
+                    return text
+            except Exception:
+                continue
+        if (await detect_decided_state_on_page(page))[0]:
+            return None
+        await asyncio.sleep(0.3)
+    return None
+
+
+async def _read_final_state(page: Any, start_url: str) -> Optional[str]:
+    """重新打开请求页读最终状态；读不到返回 None。点完当场的页面可能还是旧的，不作数。"""
+    try:
+        await page.goto(start_url, wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT_MS)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[bundle_decide] 重新打开请求页失败：%s", exc)
+        return None
+    deadline = time.monotonic() + VERIFY_TIMEOUT_SEC
+    while time.monotonic() < deadline:
+        await asyncio.sleep(PAGE_SETTLE_SEC)
+        state, _text = await detect_decided_state_on_page(page)
+        if state:
+            return state
+    return None
+
+
 def _resolve_account_id(account_id: Optional[int]) -> int:
     if account_id is not None:
         acc = ShopAccountModel.find_by_id(id=int(account_id))
@@ -430,6 +473,9 @@ async def decide_bundle_purchase(
                 report("click_reject", "正在点击「依頼を断る」…")
                 await _click_button_by_text(page, REJECT_BUTTON_TEXT)
                 clicked.append(REJECT_BUTTON_TEXT)
+                confirm_hit = await _confirm_reject_if_asked(page)
+                if confirm_hit:
+                    clicked.append(f"confirm:{confirm_hit}")
 
             if not skipped_reason:
                 # 等点击后的导航 / 状态切换稍作稳定
@@ -440,16 +486,30 @@ async def decide_bundle_purchase(
                 except Exception:
                     pass
                 await asyncio.sleep(0.6)
+                report("verify", "正在核对煤炉上的结果…")
+                detected_state = await _read_final_state(page, start_url)
         finally:
             await _close_browser_safely(mgr, key)
 
-    # 决定最终落库的 state:
-    # - 命中已 XXX 済み → 用页面检测到的 state(ACCEPTED/REJECTED/EXPIRED)
-    # - 否则按 action 设置
-    if detected_state:
-        new_state = detected_state
-    else:
-        new_state = "ACCEPTED" if act == "accept" else "REJECTED"
+    if not detected_state:
+        # 点了但页面上读不到结果：不记账（记成终态就再也处理不了，请求过期等于丢单），留在待处理
+        log.warning(
+            "[bundle_decide] 未确认 account_id=%s bundle_id=%s action=%s clicked=%s", aid, bid, act, clicked,
+        )
+        report("done", "已点击，但没有读到处理结果，结果不确定，请核对")
+        return {
+            "account_id": int(aid),
+            "bundle_id": bid,
+            "action": act,
+            "clicked": clicked,
+            "state": existing_state,
+            "submit_uncertain": True,
+            "skipped": False,
+            "skipped_reason": None,
+        }
+
+    # 落库的 state 只认页面上读到的（ACCEPTED/REJECTED/EXPIRED），不按所点动作推断
+    new_state = detected_state
     updated_rows = _mark_decided_state(int(aid), bid, new_state)
     log.info(
         "[bundle_decide] done account_id=%s bundle_id=%s action=%s clicked=%s "

@@ -3,9 +3,9 @@
 
 import logging
 import time
+import uuid
 from typing import List
-from fastapi import Depends, HTTPException
-from .....auth import require_auth
+from fastapi import HTTPException
 from .....db_manage.models.orders.order_outbound_line import OrderOutboundLineModel
 from .....use_mercari.get_order.description_mgmt_ids import refresh_inventory_pending_outbound_qty
 from .....use_mercari.inventory_batches import head_owner
@@ -15,6 +15,7 @@ from .....use_mercari.inventory_counters import (
     cascade_combined_child_restock,
     is_combined_source,
 )
+from ..order_goods_ratio import recompute_and_store_order_ratio
 from ..orders_helpers import _outbound_line_has_inventory_id, db
 from ..orders_models import OutboundLineBindInventoryBody, OutboundLineConvertOwnerBody, OutboundStockOutBody
 
@@ -140,8 +141,8 @@ def bind_outbound_line_inventory(line_id: int, data: OutboundLineBindInventoryBo
         # 换了货就换了所有人：扣减前取新库存队首批次的所有人
         new_owner = head_owner(db, inv_id)
 
-        with db.get_connection() as conn:
-            db.dialect.begin(conn)
+        # 抛异常即整段回滚（见 DatabaseManager.transaction）
+        with db.transaction() as conn:
             cur = conn.cursor()
             # 先在事务内认领本行：行仍绑旧库存、仍是同一数量、仍持有库存才改。并发的取消回吐
             # 已把它认领走时这里不命中，否则旧库存会被回吐两次、新库存的扣减变成孤儿。
@@ -155,7 +156,6 @@ def bind_outbound_line_inventory(line_id: int, data: OutboundLineBindInventoryBo
                 + (() if old_inv_id is None else (old_inv_id,)) + (old_qty,),
             )
             if cur.rowcount == 0:
-                db.dialect.rollback(conn)
                 raise HTTPException(status_code=409, detail="该明细已被其它操作修改（如订单取消），请刷新后重试")
 
             if not archived:
@@ -178,7 +178,6 @@ def bind_outbound_line_inventory(line_id: int, data: OutboundLineBindInventoryBo
                     (new_qty, inv_id, new_qty),
                 )
                 if cur.rowcount == 0:
-                    db.dialect.rollback(conn)
                     raise HTTPException(status_code=400, detail="目标库存不足（并发变更），请重试")
 
                 if int(line.is_stocked_out or 0) == 1 and new_inv_warehouse_id is not None:
@@ -197,7 +196,11 @@ def bind_outbound_line_inventory(line_id: int, data: OutboundLineBindInventoryBo
                             int(time.time()),
                         ),
                     )
-            db.dialect.commit(conn)
+                # 组合商品：套数变了，来源子商品的物理库存跟着回吐 / 扣减（普通商品为空操作）
+                reason = f"订单出库改绑 {line.order_no} / line#{line.id}"
+                if old_inv_id is not None:
+                    cascade_combined_child_restock(old_inv_id, old_qty, reason=reason)
+                cascade_combined_child_deduction(inv_id, new_qty, reason=reason)
     else:
         line.inventory_id = inv_id
         line.quantity = new_qty
@@ -210,24 +213,23 @@ def bind_outbound_line_inventory(line_id: int, data: OutboundLineBindInventoryBo
             touched_inv_ids.append(old_inv_id)
 
     refresh_inventory_pending_outbound_qty(list(set(touched_inv_ids)))
+    # 换了货就换了分摊权重：已完成的订单不会再被刷新，不在这里重算就一直用旧比例
+    recompute_and_store_order_ratio(line.order_no)
     return {"success": True, "line_id": int(line.id), "inventory_id": inv_id, "quantity": new_qty}
 
 def convert_outbound_line_owner(
     line_id: int,
     data: OutboundLineConvertOwnerBody,
-    claims: dict = Depends(require_auth),
 ):
     """商品归属转化：把当前明细绑定的库存按行数量拆分到一条新管理番号下并改写归属，再把明细重绑到该新库存。
 
-    仅允许 admin 账号调用（前端按钮也仅 admin 可见）。
+    权限在路由上按功能 ``orders:convert_owner`` 判定（见 orders/API.py）。
 
     - 校验目标用户存在且不同于当前归属。
     - 未出库（未预扣）：从原库存扣减 line.quantity 给新库存（持有库存）。
     - 已出库或已预扣：从原库存回吐 line.quantity，再从新库存扣减同数量（保证账面占用转到新归属）。
     - 重绑后刷新两条库存的待出库汇总。
     """
-    if str((claims or {}).get("username") or "").strip() != "admin":
-        raise HTTPException(status_code=403, detail="仅 admin 账号可执行商品归属转化")
     line = OrderOutboundLineModel.find_by_id(id=int(line_id))
     if not line:
         raise HTTPException(status_code=404, detail="出库明细不存在")
@@ -292,7 +294,7 @@ def convert_outbound_line_owner(
         _json.dumps(new_paths, ensure_ascii=False, separators=(",", ":")) if new_paths else None
     )
 
-    new_barcode = f"SPLIT-{int(time.time() * 1000)}-{_uuid.uuid4().hex[:6]}"
+    new_barcode = f"SPLIT-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
 
     try:
         with db.get_connection() as conn:
@@ -353,9 +355,18 @@ def convert_outbound_line_owner(
                     )
 
             cur.execute(
-                "UPDATE [order_outbound_lines] SET [inventory_id] = ?, [owner_user_id] = ?, [inventory_archived] = 0 WHERE [id] = ?",
-                (new_inv_id, target_owner, int(line.id)),
+                "UPDATE [order_outbound_lines] SET [inventory_id] = ?, [owner_user_id] = ?, [inventory_archived] = 0 "
+                "WHERE [id] = ? AND [inventory_id] = ? AND COALESCE([quantity], 1) = ? "
+                "AND COALESCE([is_stocked_out], 0) = ? AND COALESCE([stock_deducted], 0) = ?",
+                (
+                    new_inv_id, target_owner, int(line.id), src_id, qty,
+                    int(line.is_stocked_out or 0), int(line.stock_deducted or 0),
+                ),
             )
+            if cur.rowcount == 0:
+                # 期间该行被改绑 / 出库 / 取消回吐：整体回滚，否则会把货重复转出
+                db.dialect.rollback(conn)
+                raise HTTPException(status_code=409, detail="该明细已被其它操作修改，请刷新后重试")
             db.dialect.commit(conn)
     except HTTPException:
         raise
@@ -380,6 +391,10 @@ def stock_out_order_outbound_line(line_id: int, data: OutboundStockOutBody):
         raise HTTPException(status_code=400, detail="该明细已出库，不能重复出库")
     if line.inventory_id is None:
         raise HTTPException(status_code=400, detail="该明细未匹配库存，无法出库")
+    order_rows = db.execute_query("SELECT [status] FROM [orders] WHERE [order_no] = ? LIMIT 1", (line.order_no,))
+    if order_rows and str(order_rows[0][0] or "").strip() == "cancelled":
+        # 取消时已把占用的库存回吐完，之后再出库就没有任何环节会把它加回来
+        raise HTTPException(status_code=400, detail="订单已取消，不能出库")
     inv_id = int(line.inventory_id)
     qty = max(1, int(line.quantity or 1))
 

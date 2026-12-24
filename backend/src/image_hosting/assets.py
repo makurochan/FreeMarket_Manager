@@ -87,7 +87,9 @@ def record_remote(
     row.size = int(size or 0)
     row.sha256 = sha256
     row.migrated_at = now
-    row.save()
+    # 必须抛：调用方据此决定要不要删本地原图，静默失败会让这张图两头都找不到
+    if not row.save():
+        raise RuntimeError(f"图片映射写入数据库失败：{rel_path}")
     invalidate(rel_path)
     return _row_to_dict(row)
 

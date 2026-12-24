@@ -7,12 +7,26 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import ipaddress
 import os
 import socket
+import ssl
 from typing import Iterable, List, Optional, Tuple
 
 DATA_DIRNAME = "mercari_proxy"
+
+#: 曾随代码提交进 git 的那张证书（SHA-256 指纹）：私钥等于公开，见到就换新
+_LEAKED_FINGERPRINT = "8e602d37f38467f1f85319b8c13667997a0da3b21bca4d3d3a2a62ce0863ee02"
+
+
+def _is_leaked(cert_path: str) -> bool:
+    try:
+        with open(cert_path, "r", encoding="ascii") as f:
+            der = ssl.PEM_cert_to_DER_cert(f.read())
+    except (OSError, ValueError):
+        return False
+    return hashlib.sha256(der).hexdigest() == _LEAKED_FINGERPRINT
 
 
 def _backend_root() -> str:
@@ -59,7 +73,7 @@ def ensure_cert(
     os.makedirs(d, exist_ok=True)
     cert_path = os.path.join(d, "cert.pem")
     key_path = os.path.join(d, "key.pem")
-    if not force and os.path.isfile(cert_path) and os.path.isfile(key_path):
+    if not force and os.path.isfile(cert_path) and os.path.isfile(key_path) and not _is_leaked(cert_path):
         return cert_path, key_path
 
     try:

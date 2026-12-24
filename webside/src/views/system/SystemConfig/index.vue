@@ -2309,17 +2309,21 @@ async function loadImageHosting() {
 }
 
 /** 拉一次搬运进度；作业还在跑就安排下一次轮询，跑完则刷新概览数字 */
+let disposed = false
 async function pollImageJob() {
   clearTimeout(ihPollTimer)
   let job
   try {
     job = await imageHostingApi.getMigration()
   } catch (e) {
-    return  // 错误提示已由 http 拦截器统一处理，不要因为一次轮询失败就把轮询停掉
+    // 错误提示已由 http 拦截器统一处理；搬运中偶尔失败一次不停，隔久一点再问
+    if (!disposed && ihJob.running) ihPollTimer = setTimeout(pollImageJob, 5000)
+    return
   } finally {
     ihMigrating.value = false
     ihRollingBack.value = false
   }
+  if (disposed) return
   Object.assign(ihJob, job, { errors: job.errors || [] })
   if (job.running) {
     ihPollTimer = setTimeout(pollImageJob, 1500)
@@ -2747,6 +2751,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
   ;(scrollRoot || window).removeEventListener('scroll', syncActiveSection)
   // 离开页面就停掉搬运进度轮询：作业在后端继续跑，回来时 onMounted 会重新拉一次进度
   clearTimeout(ihPollTimer)

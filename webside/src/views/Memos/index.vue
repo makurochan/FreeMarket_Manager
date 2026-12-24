@@ -226,10 +226,10 @@
     >
       <div v-if="detailMemo" class="memos-detail">
         <div class="memos-detail-row">
-          <span class="memos-detail-label">{{ tab === 'inbox' ? t('memos.colSender') : t('memos.colReceiver') }}：</span>
+          <span class="memos-detail-label">{{ tab !== 'sent' ? t('memos.colSender') : t('memos.colReceiver') }}：</span>
           <span>
             {{
-              tab === 'inbox'
+              tab !== 'sent'
                 ? (detailMemo.sender?.display_name || detailMemo.sender?.username || '-')
                 : (detailMemo.receiver?.display_name || detailMemo.receiver?.username || '-')
             }}

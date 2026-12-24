@@ -3,6 +3,7 @@ export default {
     system: {
       settlementSave: "保存结算",
       settlementQueryFirst: "请先选择结算日期范围生成结算数据",
+      settlementFixedFeeNotLoaded: "固定费没有加载成功，已重新加载，请核对后再保存",
       settlementSaveSuccess: "结算已保存",
       settlementDeleteSuccess: "已删除",
       settlementPendingDeleteConfirm: "确认删除这条待结算物品？删除后不可恢复。",
@@ -97,6 +98,7 @@ export default {
     system: {
       settlementSave: "精算を保存",
       settlementQueryFirst: "先に精算する日付範囲を選択して精算データを生成してください",
+      settlementFixedFeeNotLoaded: "固定費を読み込めませんでした。再読み込みしたので、確認してから保存してください",
       settlementSaveSuccess: "精算を保存しました",
       settlementDeleteSuccess: "削除しました",
       settlementPendingDeleteConfirm: "この未精算アイテムを削除しますか？削除後は元に戻せません。",
@@ -191,6 +193,7 @@ export default {
     system: {
       settlementSave: "Save Settlement",
       settlementQueryFirst: "Select a settlement date range to generate the data first",
+      settlementFixedFeeNotLoaded: "Fixed fees failed to load. Reloading now; please check them and save again",
       settlementSaveSuccess: "Settlement saved",
       settlementDeleteSuccess: "Deleted",
       settlementPendingDeleteConfirm: "Delete this pending item? This cannot be undone.",

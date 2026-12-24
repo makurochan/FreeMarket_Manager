@@ -24,7 +24,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from collections import Counter
+from functools import wraps
 from typing import Dict, Iterable, List, Optional
 
 from ..db_manage.database import DatabaseManager
@@ -34,6 +36,19 @@ from .registry import INVENTORY_LISTING
 log = logging.getLogger(__name__)
 
 _DEFAULT_TTL_SEC = 6 * 3600
+
+# 核销 / 收尾 / 兜底释放都是「读台账 → 按读到的剩余数写回」，在售同步在线程里跑、worker 在事件
+# 循环上跑，两边交错会把同一件占用释放两次。单进程，一把进程内锁即可。
+_LEDGER_LOCK = threading.RLock()
+
+
+def _ledger_locked(fn):
+    @wraps(fn)
+    def _wrapped(*args, **kwargs):
+        with _LEDGER_LOCK:
+            return fn(*args, **kwargs)
+
+    return _wrapped
 
 
 class InsufficientListableError(RuntimeError):
@@ -190,6 +205,7 @@ def _set_reserved_qty(task_id: int, qty: int) -> None:
     )
 
 
+@_ledger_locked
 def consume(inventory_id: int, n: int = 1) -> None:
     """在售 +n 后核销该库存最早的 n 笔占用。
 
@@ -236,6 +252,7 @@ def consume(inventory_id: int, n: int = 1) -> None:
         log.exception("[reservations] 核销占用失败 inventory_id=%s", inv_id)
 
 
+@_ledger_locked
 def settle_task(task: Dict, *, released: bool) -> None:
     """出品任务收尾：``released=True`` 立即释放本任务全部**剩余**占用，否则继续持有等在售同步。
 
@@ -270,6 +287,7 @@ def settle_task(task: Dict, *, released: bool) -> None:
         log.exception("[reservations] 任务 #%s 占用收尾失败", task.get("id"))
 
 
+@_ledger_locked
 def sweep_stale() -> int:
     """TTL 兜底：占用超时的强制释放并写系统日志告警。返回释放的件数。
 
@@ -339,11 +357,14 @@ def _is_uncertain(task: Dict, result_raw) -> bool:
     return isinstance(result, dict) and bool(result.get("submit_uncertain"))
 
 
+@_ledger_locked
 def release_after_list_sync(
     account_id: int,
     seller_key: str,
     fetch_started_at: int,
     capture_complete: bool,
+    *,
+    skip_auction: bool = False,
 ) -> int:
     """一次**完整**的在售同步（含新增详情绑定）跑完后，释放该账号「结果不确定」出品的占用。
 
@@ -352,6 +373,8 @@ def release_after_list_sync(
       · 任务在本次抓取开始**之前**就已结束（否则新挂牌可能还没出现在列表里）；
       · 该卖家没有「出品时刻 ≥ 任务开始」却仍未绑回库存的在售行——有的话可能正是这次的挂牌，
         只是详情绑定失败，释放会诱导重复出品，留给 TTL。
+    ``skip_auction``：雅虎账号的拍卖挂在ヤフオク!，这份在售列表里本来就看不到它，「没见到」不说明
+    没挂上，一律留给 TTL。
     返回释放的件数。全程吞异常：失败只是退回到等 TTL。
     """
     if not capture_complete:
@@ -381,6 +404,8 @@ def release_after_list_sync(
             except (TypeError, ValueError):
                 continue
             if not _is_uncertain(task, result_raw):
+                continue
+            if skip_auction and str(payload.get("sale_type") or "").strip() == "auction":
                 continue
             since = int(started_at or task["created_at"]) - _UNCERTAIN_CREATED_MARGIN_SEC
             unbound = db.execute_query(

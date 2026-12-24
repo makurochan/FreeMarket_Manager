@@ -1,5 +1,6 @@
 import { defineComponent, watch, ref, computed, nextTick, onBeforeUnmount, onMounted, reactive } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import { useLatest } from '@/composables/useLatest.js'
 import { ElMessage } from '@/utils/notify'
 import { Loading, WarningFilled, Check, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -412,9 +413,13 @@ export default defineComponent({
     }
 
     /** 取一页在售商品；顺带刷新总条数 */
+    const latestTotal = useLatest()
+    const latestList = useLatest()
+
     async function fetchOnSalePage(p, size) {
+      const isLatest = latestTotal()
       const res = await onSaleItemApi.list({ ...baseListParams(), page: p, page_size: size })
-      total.value = Number(res?.total || 0)
+      if (isLatest()) total.value = Number(res?.total || 0)
       return Array.isArray(res?.items) ? res.items : []
     }
 
@@ -533,16 +538,18 @@ export default defineComponent({
         else await loadCardsFromStart()
         return
       }
+      const isLatest = latestList()
       loading.value = true
       try {
         const res = await onSaleItemApi.list(listParams())
+        if (!isLatest()) return
         list.value = res.items || []
         total.value = res.total || 0
         for (const k of Object.keys(expandByItemId)) {
           delete expandByItemId[k]
         }
       } finally {
-        loading.value = false
+        if (isLatest()) loading.value = false
       }
     }
 
@@ -773,10 +780,16 @@ export default defineComponent({
 
     const batchSelectedCount = computed(() => batchSelectedIds.value.size)
 
-    /** 选中的 id 解析为当前列表中的行（仅当前页可解析，与库存「在列表中选择」一致） */
-    const batchSelectedRows = computed(() =>
-      displayList.value.filter((r) => batchSelectedIds.value.has(String(r?.item_id ?? '').trim()))
-    )
+    /** item_id → 勾选当时的整行：别的页 / 已滚出卡片窗口的行不在 displayList 里，提交时从这里取 */
+    const batchPickedRows = new Map()
+
+    /** 选中的全部行（跨页）；还在当前列表里的取列表里最新的那份 */
+    const batchSelectedRows = computed(() => {
+      const visible = new Map(displayList.value.map((r) => [String(r?.item_id ?? '').trim(), r]))
+      return [...batchSelectedIds.value]
+        .map((iid) => visible.get(iid) || batchPickedRows.get(iid))
+        .filter(Boolean)
+    })
 
     /** 拍卖商品（存在 auction_info_json）不可改价，点击不可选中 */
     function batchSelectable(row) {
@@ -790,6 +803,7 @@ export default defineComponent({
       const next = new Set(batchSelectedIds.value)
       if (next.has(iid)) {
         next.delete(iid)
+        batchPickedRows.delete(iid)
         batchSelectedIds.value = next
         return
       }
@@ -798,6 +812,7 @@ export default defineComponent({
         return
       }
       next.add(iid)
+      batchPickedRows.set(iid, row)
       batchSelectedIds.value = next
     }
 
@@ -808,11 +823,13 @@ export default defineComponent({
 
     function enterBatchMode() {
       batchMode.value = true
+      batchPickedRows.clear()
       batchSelectedIds.value = new Set()
     }
 
     function exitBatchMode() {
       batchMode.value = false
+      batchPickedRows.clear()
       batchSelectedIds.value = new Set()
     }
 

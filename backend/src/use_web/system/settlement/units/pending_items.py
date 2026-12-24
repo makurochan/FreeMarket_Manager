@@ -100,18 +100,37 @@ def delete_pending_item(
     return {"ok": True}
 
 
-def bind_items_to_settlement(item_ids: Optional[List[int]], settlement_id: int) -> None:
-    """把本次实际计入的待结算物品绑定到该结算记录。
-
-    只绑定前端提交的 id，且只改仍未结算的行：查询与保存之间新登记的物品不属于本次
-    结算，若一并绑定就会被标记已结算却从未被任何一次结算分摊掉。
-    """
+def _clean_ids(item_ids: Optional[List[int]]) -> List[int]:
     ids: List[int] = []
     for raw in item_ids or []:
         try:
             ids.append(int(raw))
         except (TypeError, ValueError):
             continue
+    return ids
+
+
+def assert_items_unsettled(item_ids: Optional[List[int]]) -> None:
+    """本次计入的待结算物品必须都还没结算：页面开着期间它可能已被另一次结算带走，再计入就扣了两次。"""
+    ids = set(_clean_ids(item_ids))
+    if not ids:
+        return
+    marks = ", ".join(["?"] * len(ids))
+    rows = _db.execute_query(
+        f"SELECT COUNT(*) FROM [pending_settlement_items] WHERE [id] IN ({marks}) AND [settlement_id] IS NULL",
+        tuple(ids),
+    )
+    if int(rows[0][0] or 0) != len(ids):
+        raise HTTPException(status_code=409, detail="部分待结算物品已被结算或删除，请刷新页面后重新结算")
+
+
+def bind_items_to_settlement(item_ids: Optional[List[int]], settlement_id: int) -> None:
+    """把本次实际计入的待结算物品绑定到该结算记录。
+
+    只绑定前端提交的 id，且只改仍未结算的行：查询与保存之间新登记的物品不属于本次
+    结算，若一并绑定就会被标记已结算却从未被任何一次结算分摊掉。
+    """
+    ids = _clean_ids(item_ids)
     if not ids:
         return
     marks = ", ".join(["?"] * len(ids))

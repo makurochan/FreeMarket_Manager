@@ -11,6 +11,16 @@ from .database import DatabaseManager
 log = logging.getLogger(__name__)
 
 
+def _raise_in_transaction() -> None:
+    """（在 except 块里调用）处于 ``transaction()`` 中时把当前异常原样抛出。
+
+    下面的方法出错时返回 False / [] / None，调用方多半不检查。事务里这么吞掉，前面的删除、扣减会
+    照常提交、只缺失败的那一步——例如重建出库明细时旧行删了、新行没写进去。抛出去才会整体回滚。
+    """
+    if DatabaseManager()._active_transaction_conn() is not None:
+        raise  # noqa: PLE0704 由调用处的 except 提供当前异常
+
+
 class BaseModel(ABC):
     """数据库模型基础类"""
 
@@ -80,6 +90,7 @@ class BaseModel(ABC):
                 f"DELETE FROM [{self.get_table_name()}] WHERE {where}", params
             ) > 0
         except Exception as e:
+            _raise_in_transaction()
             print(f"删除记录失败: {e}")
             return False
 
@@ -93,6 +104,7 @@ class BaseModel(ABC):
         try:
             return db.execute_update(sql, params or ())
         except Exception as e:
+            _raise_in_transaction()
             print(f"批量删除失败: {e}")
             return 0
 
@@ -112,6 +124,7 @@ class BaseModel(ABC):
             )
             return len(result) == 0
         except Exception:
+            _raise_in_transaction()
             return True
 
     # DB 侧默认关键字：值未被显式改动时交给数据库 DDL 默认，而不是把关键字当字面量插入
@@ -145,6 +158,7 @@ class BaseModel(ABC):
             self._original_data = self._data.copy()
             return True
         except Exception as e:
+            _raise_in_transaction()
             print(f"[错误] 插入失败 - 表: {self.get_table_name()}, 错误: {e}")
             return False
 
@@ -171,6 +185,7 @@ class BaseModel(ABC):
                 return True
             return False
         except Exception as e:
+            _raise_in_transaction()
             print(f"更新记录失败: {e}")
             return False
 
@@ -192,6 +207,7 @@ class BaseModel(ABC):
             )
             return cls._create_from_row(result[0]) if result else None
         except Exception as e:
+            _raise_in_transaction()
             print(f"查找记录失败: {e}")
             return None
 
@@ -214,6 +230,7 @@ class BaseModel(ABC):
             result = instance.db.execute_query(sql, params)
             return [cls._create_from_row(row) for row in result]
         except Exception as e:
+            _raise_in_transaction()
             print(f"查找记录失败: {e}")
             return []
 
@@ -227,6 +244,7 @@ class BaseModel(ABC):
             result = cls().db.execute_query(sql, params)
             return result[0][0] if result else 0
         except Exception as e:
+            _raise_in_transaction()
             print(f"统计失败: {e}")
             return 0
 

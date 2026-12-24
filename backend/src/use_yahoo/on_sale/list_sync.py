@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -177,6 +178,7 @@ async def fetch_yahoo_selling_items(account_id: int) -> Dict[str, Any]:
         body = await page.inner_text("body")
         m = _TOTAL_RE.search(body or "")
         total_public = int(m.group(1)) if m else 0
+        page_url = page.url
 
         for page_no in range(1, _MAX_PAGES + 1):
             if page_no > 1:
@@ -209,13 +211,22 @@ async def fetch_yahoo_selling_items(account_id: int) -> Dict[str, Any]:
              len(items), public_collected, len(items) - public_collected,
              total_all or "?", total_public or "?")
 
+    # 一张卡片、一个合计都没读到：不是「没有在售」，是页面没正常打开（掉登录 / 错误页 / 改版）。
+    # 当成空列表返回的话，本地该账号的在售会被整批软删，可上架虚高，继而重复挂牌。
+    if not items and m is None and not total_all:
+        raise RuntimeError(
+            f"雅虎在售页没有读到商品，也没有读到「出品数」（当前页面 {page_url}）。"
+            "可能登录已失效，请在「店铺账号」确认登录状态；本地在售未改动"
+        )
+
     # 抓够了才允许「本地有、雅虎没有」的软删除，否则漏抓会把在售商品整批误下架。
     # 优先比分页条的全部合计（与 items 同口径，公开 + 停止）；读不到它时退回
     # **公开件数对公开件数**——「出品数」只数公开在售的，拿它跟 items 总数比永远成立。
+    # 两个合计都没读到就无从判断是否抓全，按不完整处理。
     if total_all:
         has_next = len(items) < total_all
     else:
-        has_next = bool(total_public and public_collected < total_public)
+        has_next = m is None or public_collected < total_public
     return {
         "items": items,
         "meta": {
@@ -249,7 +260,8 @@ async def sync_yahoo_on_sale_items(
     fetched = await fetch_yahoo_selling_items(aid)
 
     report("write_db", f"正在写入本地（{len(fetched['items'])} 件）…")
-    stats = apply_on_sale_list_sync(key, fetched["items"], fetched["meta"])
+    # 逐件写库 + 对账，放线程里跑，别占住事件循环
+    stats = await asyncio.to_thread(apply_on_sale_list_sync, key, fetched["items"], fetched["meta"])
     stats["account_id"] = aid
     stats["platform"] = "yahoo"
     stats["total_item_count"] = fetched["meta"].get("total_item_count")
@@ -271,6 +283,6 @@ async def sync_yahoo_on_sale_items(
     from ...task_queue.reservations import release_after_list_sync
 
     stats["uncertain_released"] = release_after_list_sync(
-        aid, key, fetch_started_at, bool(stats.get("capture_complete")),
+        aid, key, fetch_started_at, bool(stats.get("capture_complete")), skip_auction=True,
     )
     return stats

@@ -114,7 +114,7 @@ def _clear_qr_image(todo_id: int) -> None:
                 pass
         if old_path:
             try:
-                from ...use_web.image_storage import delete_image_file
+                from ....use_web.image_storage import delete_image_file
 
                 delete_image_file(old_path)
             except Exception:

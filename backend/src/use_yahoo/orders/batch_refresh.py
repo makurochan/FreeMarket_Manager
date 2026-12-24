@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ...db_manage.models.shop_accounts.shop_account import ShopAccountModel
 from ...db_manage.models.orders.order.model import OrderModel
 from ...use_mercari.sync.sync_progress import make_sync_reporter
+from ...web_drive.core.account_serial_queue import queue_key_for_mercari_account, run_mercari_serial_async
 
 log = logging.getLogger(__name__)
 
@@ -43,12 +44,45 @@ def _yahoo_accounts(account_id: Optional[int]) -> List[Tuple[int, str]]:
     return out
 
 
+async def _batch_refresh_all_accounts(progress_job_id: Optional[str]) -> Dict[str, Any]:
+    """全部雅虎账号各跑一遍并汇总。
+
+    必须用**各账号自己的队列键**：全局键与账号键互不排斥，单行「刷新」/ 改价 / 暂停会同时
+    操作同一个标签页，把正在读的交易页导航到别的订单上。
+    """
+    total: Dict[str, Any] = {
+        "platform": "yahoo", "total": 0, "ok": 0, "skipped_no_account": 0, "failed": [],
+    }
+    for aid, _sid in _yahoo_accounts(None):
+        try:
+            stats = await run_mercari_serial_async(
+                queue_key_for_mercari_account(aid),
+                lambda aid=aid: batch_refresh_yahoo_orders(
+                    account_id=aid, progress_job_id=progress_job_id
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 单个账号失败不影响其余账号
+            total["failed"].append({"account_id": aid, "error": str(exc)[:200]})
+            log.warning("[yahoo_orders] 账号 #%s 更新状态失败：%s", aid, exc)
+            continue
+        for k in ("total", "ok", "skipped_no_account"):
+            total[k] += int(stats.get(k) or 0)
+        total["failed"].extend(stats.get("failed") or [])
+    return total
+
+
 async def batch_refresh_yahoo_orders(
     account_id: Optional[int] = None,
     progress_job_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """逐条重读雅虎交易页刷新未完成订单的状态。"""
+    """逐条重读雅虎交易页刷新未完成订单的状态。
+
+    指定账号时**调用方须已在该账号的串行队列里**；不指定时由这里逐账号进各自的队列。
+    """
     from .sold_sync import refresh_yahoo_order
+
+    if account_id is None:
+        return await _batch_refresh_all_accounts(progress_job_id)
 
     report = make_sync_reporter(progress_job_id)
     report("resolve_account", "正在准备雅虎账号…")

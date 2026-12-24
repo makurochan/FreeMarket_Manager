@@ -74,9 +74,10 @@ def apply_bundle_title_ratio_pricing(
     items: List[Dict[str, Any]], order_amount: int, platform: Optional[str] = None
 ) -> bool:
     """
-    优先为 bundle_title 行按在售「组合标题」匹配价写入 goods_ratio、ratio_price；
-    若无法完成（无组合行、金额≤0、在售权重为 0 等），再对仍无 ratio_price 且已关联库存的行
-    （含手动出库 manual、管理 ID、条码）按库存价×件数分摊。
+    有 bundle_title 行时，整单**所有**已关联库存的行放在一起分：bundle_title 行按在售「组合标题」
+    匹配价，其余行（图片认出的 mgmt_id、手动出库等）按库存价×件数。まとめ订单常见「几件靠图片认、
+    剩下的靠标题补」，只在标题行之间分的话，图片那几件的归属人会分到 0。
+    若无法完成（无组合行、金额≤0、权重全为 0），退回全部按库存价×件数分摊。
 
     会先清空 items 中所有行的 goods_ratio / ratio_price。
     任一方式成功写入比例则返回 True。
@@ -217,8 +218,21 @@ def apply_bundle_title_ratio_pricing(
             w = 0
         weights.append(w)
 
+    # 组合标题之外已关联库存的行一起参与分摊（库存价为 0 时退化为件数，与回退路径一致）
+    split_lines = list(bundle_lines)
+    for it in items:
+        if str(it.get("line_kind") or "").strip() == "bundle_title" or it.get("inventory_id") is None:
+            continue
+        qty = max(1, int(it.get("quantity") or 1))
+        try:
+            pi = max(0, int(it.get("original_price") or 0))
+        except (TypeError, ValueError):
+            pi = 0
+        split_lines.append(it)
+        weights.append(pi * qty or qty)
+
     sum_w = sum(weights)
-    if sum_w > 0:
+    if sum(weights[:len(bundle_lines)]) > 0:
         floors: List[int] = []
         fracs: List[float] = []
         for w in weights:
@@ -234,7 +248,7 @@ def apply_bundle_title_ratio_pricing(
             for i in idxs[:remain]:
                 alloc_totals[i] += 1
 
-        for i, it in enumerate(bundle_lines):
+        for i, it in enumerate(split_lines):
             it["goods_ratio"] = float(weights[i]) / float(sum_w) if sum_w > 0 else None
             it["ratio_price"] = int(alloc_totals[i])
 
@@ -285,7 +299,10 @@ def recompute_and_store_order_ratio(order_no: str) -> None:
 
 
 def _ensure_order_ratio_stored(order_no: str) -> None:
-    """惰性兜底：订单有出库行、金额>0，但尚无任何 ratio_price 时，重算写库一次（之后即命中缓存）。
+    """惰性兜底：订单金额>0，但有已关联库存的行还没有 ratio_price 时，重算写库一次（之后即命中缓存）。
+
+    看的是「有没有漏分的行」而不是「有没有任何比例」：混合まとめ、完成后才补绑的行，都是别的行
+    有比例、唯独它没有——只看后者的话这一行的归属人永远是 0。重算后已关联的行必有值，不会反复触发。
 
     这是一条**读接口里的写副作用**（``list_order_outbound_lines`` 是 GET）。库存列表那边
     已经把同类兜底移除了（``inventory_helpers``：「读取链路只重算用于展示，不再逐行 UPDATE
@@ -304,17 +321,12 @@ def _ensure_order_ratio_stored(order_no: str) -> None:
     amount = int(rows[0][0] or 0) if rows else 0
     if amount <= 0:
         return
-    has_ratio = _db.execute_query(
-        "SELECT 1 FROM [order_outbound_lines] WHERE [order_no] = ? AND [ratio_price] IS NOT NULL LIMIT 1",
+    missing = _db.execute_query(
+        f"SELECT 1 FROM [order_outbound_lines] l LEFT JOIN [inventory] p ON p.[id] = l.[inventory_id] "
+        f"WHERE l.[order_no] = ? AND l.[ratio_price] IS NULL AND {LINE_BOUND_SQL} LIMIT 1",
         (ono,),
     )
-    if has_ratio:
-        return
-    has_line = _db.execute_query(
-        "SELECT 1 FROM [order_outbound_lines] WHERE [order_no] = ? LIMIT 1",
-        (ono,),
-    )
-    if has_line:
+    if missing:
         recompute_and_store_order_ratio(ono)
 
 
@@ -324,7 +336,7 @@ def _chunked(seq: List[Any], size: int = 500):
 
 
 def ensure_orders_ratio_stored(order_nos: List[str]) -> None:
-    """批量惰性兜底：对「金额>0、有出库行、但无任何 ratio_price」的订单各重算写库一次。
+    """批量惰性兜底：对「金额>0、有已关联库存的行缺 ratio_price」的订单各重算写库一次。
 
     语义与逐单 _ensure_order_ratio_stored 一致，但用一条查询筛出需要重算的订单，
     避免对每个订单都各跑「查金额 / 查是否已有比例」两条 SQL。
@@ -343,11 +355,9 @@ def ensure_orders_ratio_stored(order_nos: List[str]) -> None:
             WHERE o.[order_no] IN ({ph})
               AND COALESCE(o.[amount], 0) > 0
               AND EXISTS (
-                  SELECT 1 FROM [order_outbound_lines] l WHERE l.[order_no] = o.[order_no]
-              )
-              AND NOT EXISTS (
                   SELECT 1 FROM [order_outbound_lines] l
-                  WHERE l.[order_no] = o.[order_no] AND l.[ratio_price] IS NOT NULL
+                  LEFT JOIN [inventory] p ON p.[id] = l.[inventory_id]
+                  WHERE l.[order_no] = o.[order_no] AND l.[ratio_price] IS NULL AND {LINE_BOUND_SQL}
               )
             """,
             tuple(chunk),

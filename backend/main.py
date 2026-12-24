@@ -45,6 +45,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from src.use_web.image_storage import ensure_image_dir
 from src.API import router as v2_router
 from src.db_manage.archive_view import ArchiveViewMiddleware
+from src.gzip_text import TextGZipMiddleware
 from src.image_route import register_image_routes
 from src.lifecycle import register_lifecycle
 from src.store_static import mount_store
@@ -79,6 +80,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# 列表 JSON 与前端静态包压缩后只剩两三成（exe 直连、不经 nginx 时尤其明显）；图片不压
+app.add_middleware(TextGZipMiddleware, minimum_size=1024, compresslevel=5)
 # 历史数据页：带 X-Inventory-Archive 头的请求只读地改读 inventory_old（见 db_manage/archive_view.py）
 app.add_middleware(ArchiveViewMiddleware)
 
