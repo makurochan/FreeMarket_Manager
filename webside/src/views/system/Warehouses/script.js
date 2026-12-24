@@ -398,6 +398,7 @@ export default defineComponent({
       try {
         await warehouseApi.setHidden(id, next)
         ElMessage.success(next ? t('system.shelfHidden') : t('system.shelfUnhidden'))
+        dialogVisible.value = false
         await load()
       } catch (e) {
         // axios 拦截器已弹出后端 detail；这里只兜网络层错误
@@ -420,6 +421,7 @@ export default defineComponent({
       } catch {
         return
       }
+      dialogVisible.value = false
       router.push({ path: '/inventory', query: { warehouse: String(id) } })
     }
 

@@ -260,6 +260,25 @@
         <el-form-item :label="t('common.description')">
           <el-input v-model="form.description" type="textarea" :rows="3" clearable />
         </el-form-item>
+        <el-form-item v-if="form.id" :label="t('system.shelfItems')">
+          <el-button type="primary" plain @click="goInventoryForShelf(form)">{{ t('system.viewShelfItems') }}</el-button>
+        </el-form-item>
+        <el-form-item v-if="form.id" :label="t('system.shelfVisibility')">
+          <el-tooltip
+            :disabled="isHiddenRow(form) || Number(form.total_quantity || 0) === 0"
+            :content="t('system.hideNeedsEmptyStock')"
+            placement="top"
+          >
+            <span>
+              <el-button
+                plain
+                :disabled="!isHiddenRow(form) && Number(form.total_quantity || 0) !== 0"
+                :loading="hidingId === form.id"
+                @click="toggleShelfHidden(form)"
+              >{{ t(isHiddenRow(form) ? 'system.unhideShelf' : 'system.hideShelf') }}</el-button>
+            </span>
+          </el-tooltip>
+        </el-form-item>
         <el-form-item v-if="form.id" :label="t('system.inventoryMigration')">
           <el-button type="warning" plain @click="openMigrateInventoryDialog">{{ t('system.migrateItemsOneClick') }}</el-button>
         </el-form-item>
@@ -272,7 +291,6 @@
               :active-text="t('system.shelfArrived')"
               :inactive-text="t('system.shelfInTransit')"
             />
-            <div class="arrival-tip">{{ t('system.arrivedTip') }}</div>
           </el-form-item>
           <el-form-item v-if="$can('system/warehouses:delete')" :label="t('system.arrivedClear')">
             <el-popconfirm
