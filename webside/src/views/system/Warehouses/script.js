@@ -51,6 +51,11 @@ export default defineComponent({
       return Number(row?.is_hidden || 0) === 1
     }
 
+    /** 在途仓里的货架号是否已单独标记「已到达」 */
+    function isArrivedRow(row) {
+      return Number(row?.is_arrived || 0) === 1
+    }
+
     /** 该货架号是否出现在页面上。
      *  隐藏时只允许库存归零（后端校验），但库存管理/出入库那边的仓位选择器并不排除已隐藏
      *  的货架号——货还是可能被放进来。真发生了就无条件显示出来：库存绝不能因为隐藏而在
@@ -559,6 +564,11 @@ export default defineComponent({
       return groupedByWarehouse.value.some((g) => g.warehouse === key && g.isTransit)
     }
 
+    /** 编辑表单里是不是在途仓的货架号（才有「到达状态」和「到货清零」） */
+    const isTransitShelfForm = computed(
+      () => !!form.value.id && form.value.node_type === 'shelf_no' && isTransitWarehouse(form.value.warehouse),
+    )
+
     /** 开 / 关在途仓。开启前确认：之后删这个仓库的货架号会清零库存 */
     const transitSavingWh = ref('')
     async function toggleTransit(grp, next) {
@@ -591,6 +601,7 @@ export default defineComponent({
       try {
         const res = await warehouseApi.remove(row.id)
         ElMessage.success(t('system.arrivedCleared', { qty: res?.cleared_quantity ?? 0 }))
+        dialogVisible.value = false
         await load()
       } catch (e) {
         ElMessage.error(apiErrorMessage(e))
@@ -719,6 +730,7 @@ export default defineComponent({
             shelf_name: (form.value.shelf_name || '').trim() || null,
             location: form.value.location,
             description: form.value.description,
+            ...(isTransitShelfForm.value ? { is_arrived: isArrivedRow(form.value) } : {}),
           })
           ElMessage.success(t('system.saveSuccess'))
         } else {
@@ -764,6 +776,8 @@ export default defineComponent({
       showHidden,
       hidingId,
       isHiddenRow,
+      isArrivedRow,
+      isTransitShelfForm,
       toggleShelfHidden,
       goInventoryForShelf,
       activeCollapse,

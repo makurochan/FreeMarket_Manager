@@ -172,6 +172,9 @@
                     <el-tag v-if="isHiddenRow(row)" size="small" type="info" effect="plain">
                       {{ t('system.hiddenBadge') }}
                     </el-tag>
+                    <el-tag v-if="grp.isTransit" size="small" :type="isArrivedRow(row) ? 'success' : 'warning'" effect="plain">
+                      {{ t(isArrivedRow(row) ? 'system.shelfArrived' : 'system.shelfInTransit') }}
+                    </el-tag>
                   </div>
 
                   <div class="shelf-no-card__metrics">
@@ -206,20 +209,6 @@
                         :loading="hidingId === row.id"
                         @click="toggleShelfHidden(row)"
                       >{{ t('system.unhideShelf') }}</el-button>
-                      <el-popconfirm
-                        v-if="grp.isTransit && $can('system/warehouses:delete')"
-                        :title="t('system.arrivedClearConfirm', { name: row.name || '—', qty: Number(row.total_quantity || 0), types: Number(row.product_types || 0) })"
-                        width="300"
-                        :confirm-button-text="t('system.arrivedClear')"
-                        :cancel-button-text="t('common.cancel')"
-                        @confirm="clearArrivedShelf(row)"
-                      >
-                        <template #reference>
-                          <el-button size="small" type="danger" link :loading="clearingId === row.id">
-                            {{ t('system.arrivedClear') }}
-                          </el-button>
-                        </template>
-                      </el-popconfirm>
                       <el-button v-if="$can('system/warehouses:print')" size="small" link @click="openQrDialog([row])">
                         {{ t('system.shelfQr') }}
                       </el-button>
@@ -274,6 +263,33 @@
         <el-form-item v-if="form.id" :label="t('system.inventoryMigration')">
           <el-button type="warning" plain @click="openMigrateInventoryDialog">{{ t('system.migrateItemsOneClick') }}</el-button>
         </el-form-item>
+        <template v-if="isTransitShelfForm">
+          <el-form-item :label="t('system.arrivalStatus')">
+            <el-switch
+              v-model="form.is_arrived"
+              :active-value="1"
+              :inactive-value="0"
+              :active-text="t('system.shelfArrived')"
+              :inactive-text="t('system.shelfInTransit')"
+            />
+            <div class="arrival-tip">{{ t('system.arrivedTip') }}</div>
+          </el-form-item>
+          <el-form-item v-if="$can('system/warehouses:delete')" :label="t('system.arrivedClear')">
+            <el-popconfirm
+              :title="t('system.arrivedClearConfirm', { name: form.name || '—', qty: Number(form.total_quantity || 0), types: Number(form.product_types || 0) })"
+              width="300"
+              :confirm-button-text="t('system.arrivedClear')"
+              :cancel-button-text="t('common.cancel')"
+              @confirm="clearArrivedShelf(form)"
+            >
+              <template #reference>
+                <el-button type="danger" plain :loading="clearingId === form.id">
+                  {{ t('system.arrivedClear') }}
+                </el-button>
+              </template>
+            </el-popconfirm>
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">{{ t('common.cancel') }}</el-button>

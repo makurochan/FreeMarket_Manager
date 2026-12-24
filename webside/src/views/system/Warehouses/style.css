@@ -507,3 +507,10 @@
     transform: none;
   }
 }
+
+.arrival-tip {
+  width: 100%;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8b9bb4;
+}

@@ -71,6 +71,14 @@ class WarehouseModel(BaseModel):
                 'not_null': False,
                 'default': 0,
             },
+            # 在途仓里单个货架号「已到达」：只对 node_type=shelf_no 且所在仓库是在途仓的行有意义。
+            # 置 1 后待办页不再把这个货架上的货当在途（无在途角标、按发货期限正常排序）；
+            # 库存不动，删除时仍按在途仓清零。
+            'is_arrived': {
+                'type': 'INTEGER',
+                'not_null': False,
+                'default': 0,
+            },
             'created_at': {
                 'type': 'DATETIME',
                 'not_null': False,

@@ -29,6 +29,7 @@ class WarehouseUpdate(PydanticModel):
     shelf_name: Optional[str] = None
     location: Optional[str] = None
     description: Optional[str] = None
+    is_arrived: Optional[bool] = None  # 在途仓的货架号：货已到达
 
 
 class RenameWarehouseGroupBody(PydanticModel):
@@ -80,16 +81,17 @@ def _row_node_type(w: WarehouseModel) -> str:
     return "warehouse"
 
 
-def _norm_hidden(d: dict) -> dict:
-    """is_hidden 统一成 0/1：SQLite 存布尔、MySQL 存 int、老行是 NULL，前端只想要一种。"""
-    d['is_hidden'] = 1 if int(d.get('is_hidden') or 0) else 0
+def _norm_flags(d: dict) -> dict:
+    """is_hidden / is_arrived 统一成 0/1：SQLite 存布尔、MySQL 存 int、老行是 NULL，前端只想要一种。"""
+    for k in ('is_hidden', 'is_arrived'):
+        d[k] = 1 if int(d.get(k) or 0) else 0
     return d
 
 
 def _serialize(wh: WarehouseModel) -> dict:
     d = wh.to_dict()
     d.update(WarehouseModel.get_stats(wh.id))
-    return _norm_hidden(d)
+    return _norm_flags(d)
 
 
 def list_warehouses():
@@ -98,7 +100,7 @@ def list_warehouses():
     for w in WarehouseModel.find_all(order_by="id ASC"):
         d = w.to_dict()
         d.update(stats.get(int(w.id), {'total_quantity': 0, 'product_types': 0}))
-        out.append(_norm_hidden(d))
+        out.append(_norm_flags(d))
     return out
 
 
@@ -326,6 +328,8 @@ def update_warehouse(wid: int, data: WarehouseUpdate):
         wh.location = patch["location"]
     if "description" in patch:
         wh.description = patch["description"]
+    if patch.get("is_arrived") is not None:
+        wh.is_arrived = 1 if patch["is_arrived"] else 0
     wh.save()
     return _serialize(wh)
 

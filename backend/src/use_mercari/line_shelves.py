@@ -141,7 +141,7 @@ def warehouse_labels(db: DatabaseManager, wids: Iterable[Optional[int]]) -> Dict
 
 
 def transit_warehouse_ids(db: DatabaseManager, wids: Iterable[Optional[int]]) -> Set[int]:
-    """仓位 id 里落在「在途仓」的那些。在途标记只记在仓库节点行上、按仓库名作用于其下全部货架号
+    """仓位 id 里货还在路上的那些：落在「在途仓」、且货架号没有单独标记「已到达」。在途标记只记在仓库节点行上、按仓库名作用于其下全部货架号
     （见 use_web/system/warehouses/units/warehouse_transit.py），所以按仓库名比对。"""
     from ..db_manage.models.system.warehouse import WarehouseModel
 
@@ -157,7 +157,8 @@ def transit_warehouse_ids(db: DatabaseManager, wids: Iterable[Optional[int]]) ->
     if not transit:
         return set()
     rows = db.execute_query(
-        f"SELECT [id], [warehouse] FROM [warehouses] WHERE [id] IN ({','.join('?' * len(ids))})",
+        f"SELECT [id], [warehouse] FROM [warehouses] WHERE [id] IN ({','.join('?' * len(ids))}) "
+        "AND COALESCE([is_arrived], 0) = 0",
         tuple(ids),
     ) or []
     return {int(r[0]) for r in rows if norm(r[1]) in transit}
