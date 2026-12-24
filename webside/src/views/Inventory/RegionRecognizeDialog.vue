@@ -4,35 +4,41 @@
   <el-dialog
     :model-value="modelValue"
     :title="isName ? t('inventory.nameRegionTitle') : t('inventory.barcodeRegionTitle')"
-    width="min(720px, 96vw)"
+    width="min(800px, 96vw)"
     append-to-body
     destroy-on-close
     class="br-dialog"
     @update:model-value="(v) => emit('update:modelValue', v)"
     @opened="onOpened"
   >
-    <div v-if="images.length > 1" class="br-tabs">
-      <el-button
-        v-for="(src, i) in images"
-        :key="`br-${i}`"
-        size="small"
-        :type="index === i ? 'primary' : 'default'"
-        @click="switchImage(i)"
-      >{{ t('inventory.imageShortN', { n: i + 1 }) }}</el-button>
-    </div>
-    <p class="br-hint">{{ isName ? t('inventory.nameRegionHint') : t('inventory.barcodeRegionHint') }}</p>
-    <div ref="wrapRef" class="br-wrap">
-      <canvas
-        ref="canvasRef"
-        class="br-canvas"
-        @mousedown.prevent="dragStart"
-        @mousemove.prevent="dragMove"
-        @mouseup.prevent="dragEnd"
-        @mouseleave.prevent="dragEnd"
-        @touchstart.prevent="dragStart"
-        @touchmove.prevent="dragMove"
-        @touchend.prevent="dragEnd"
-      />
+    <div class="br-main">
+      <div v-if="images.length > 1" class="br-thumbs">
+        <div class="br-thumbs__list">
+          <button
+            v-for="(src, i) in images"
+            :key="`br-${i}`"
+            type="button"
+            class="br-thumb"
+            :class="{ 'is-active': index === i }"
+            @click="switchImage(i)"
+          >
+            <img :src="thumb(src)" alt="" />
+          </button>
+        </div>
+      </div>
+      <div ref="wrapRef" class="br-wrap">
+        <canvas
+          ref="canvasRef"
+          class="br-canvas"
+          @mousedown.prevent="dragStart"
+          @mousemove.prevent="dragMove"
+          @mouseup.prevent="dragEnd"
+          @mouseleave.prevent="dragEnd"
+          @touchstart.prevent="dragStart"
+          @touchmove.prevent="dragMove"
+          @touchend.prevent="dragEnd"
+        />
+      </div>
     </div>
 
     <div class="br-actions">
@@ -155,6 +161,13 @@ const hasRect = computed(() => rect.value.w >= 10 && rect.value.h >= 10)
 function onOpened() {
   index.value = Math.min(Math.max(0, props.startIndex), Math.max(0, props.images.length - 1))
   loadImage()
+}
+
+/** 未上传的图是 dataURL，没有缩略图接口可走，直接用原图 */
+function thumb(src) {
+  return String(src).startsWith('/imges/')
+    ? `/mercariV2/src/use_web/inventory/image-thumb?path=${encodeURIComponent(src)}&size=120`
+    : src
 }
 
 function switchImage(i) {
@@ -329,10 +342,32 @@ function apply(code) {
 </script>
 
 <style scoped>
-.br-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.br-hint, .br-muted { font-size: 12px; color: var(--el-text-color-secondary); }
-.br-hint { margin: 0 0 8px; }
-.br-wrap { width: 100%; display: flex; justify-content: center; }
+.br-muted { font-size: 12px; color: var(--el-text-color-secondary); }
+.br-main { display: flex; gap: 10px; min-height: 200px; }
+/* 列表绝对定位：缩略图列的高度跟随右侧大图，图多时在列内滚动，不把弹窗撑高 */
+.br-thumbs { position: relative; flex: 0 0 72px; }
+.br-thumbs__list {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+.br-thumb {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid var(--el-border-color);
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+  cursor: pointer;
+}
+.br-thumb.is-active { border-color: var(--el-color-primary); }
+.br-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.br-wrap { flex: 1; min-width: 0; display: flex; justify-content: center; align-items: flex-start; }
 .br-canvas {
   max-width: 100%;
   cursor: crosshair;

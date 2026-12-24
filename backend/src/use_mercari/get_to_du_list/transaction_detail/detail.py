@@ -15,6 +15,7 @@ from ....ssl_mitm_proxy.capture_config import (
 )
 from ....web_drive.core.mitm_session import mitm_automation_browser
 from ....web_drive.core.paths import mercari_todo_key
+from ...get_order.buyer_name import fill_buyer_name
 from ...sync.sync_progress import make_sync_reporter
 from ._cache import _clear_qr_image, _persist_awaiting_feedback, _persist_transaction_detail, resolve_viewer_is_buyer
 from ._captures import _wait_for_both_captures
@@ -168,6 +169,7 @@ async def fetch_transaction_detail(
     # 避免待发货等未取消息的抓取把已存的对话清空。
     if messages is not None:
         replace_order_messages(item_id, aid, messages_part.get("messages") or [])
+        fill_buyer_name(item_id)
 
     result = {
         "todo_id": int(todo_id),

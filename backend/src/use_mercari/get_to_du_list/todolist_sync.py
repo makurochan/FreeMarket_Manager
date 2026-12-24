@@ -22,6 +22,7 @@ from ...db_manage.models.shop_accounts.shop_account import ShopAccountModel
 from ...ssl_mitm_proxy.capture_config import clear_todolist_response_file
 from ...web_drive.core.mitm_session import mitm_automation_browser
 from ..sync.sync_progress import make_sync_reporter
+from ..get_order.buyer_name import fill_buyer_name
 from .purchase_link import (
     advance_purchase_states,
     fetch_tracking_for_new_wait_receipt,
@@ -261,6 +262,10 @@ def apply_todolist_sync(
                     updated_wait_shipping_item_ids.append(iid)
         else:
             skipped += 1
+
+    # 订单先于待办入库的（如待付款的单），此时才拿得到买家昵称
+    for iid in dict.fromkeys(new_wait_shipping_item_ids):
+        fill_buyer_name(iid)
 
     # ── 待收货 ⇒ 购入商品推进到「等待收货」────────────────────────────────── #
     # 这条待办与 purchase_items 的一行是同一笔交易的两个视角，它一出现就说明卖家已发货。

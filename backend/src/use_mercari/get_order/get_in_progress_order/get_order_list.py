@@ -12,7 +12,7 @@
   order_date       <- item["created"] Unix 秒（原始时间戳）
   order_updated_at <- item["updated"] Unix 秒（最后更新时间）
   customer_name    <- str(item["buyer"]["id"])      （仅存买家用户 ID）
-  buyer_name       <- item["buyer"]["name"]         （买家昵称）
+  buyer_name       不取 item["buyer"]["name"]（恒为占位符 dont-use-this），见 ..buyer_name
   data_user        <- str(seller_id)                （卖家用户 ID，与请求参数 seller_id 一致）
   status           <- item["transaction_evidence"]["status"]（如 wait_shipping）
   amount           <- item["price"]（日元整数）
@@ -32,6 +32,7 @@ from ....ssl_mitm_proxy.capture_config import (
     read_trading_list_response,
 )
 from ....web_drive.core.mitm_session import mitm_automation_browser, wait_mitm_capture
+from ..buyer_name import fill_buyer_name
 from .get_order_info import apply_item_info_to_order
 
 _API_URL = "https://api.mercari.jp/items/get_items"
@@ -121,7 +122,6 @@ def _item_to_order_data(
         "order_date":       _unix_seconds(item.get("created")),
         "order_updated_at": _unix_seconds(item.get("updated")),
         "customer_name":    buyer_id_str or None,
-        "buyer_name":       str(buyer.get("name") or "").strip() or None,
         "data_user":        data_user,
         "status":           te.get("status") or item.get("status", "trading"),
         "platform":         "mercari",
@@ -161,6 +161,8 @@ def _upsert_order(order_data: Dict[str, Any]) -> str:
             # 首次导入的旧单只认通知里的时间；没有就留空（写「现在」会把一批旧单全算进本期结算）
             record.completed_at = _yahoo_completed_at(order_no)
         record.save()
+        if record.platform == "mercari":
+            fill_buyer_name(order_no)
         return "inserted"
 
     # 更新可变字段
@@ -189,6 +191,8 @@ def _upsert_order(order_data: Dict[str, Any]) -> str:
         existing.completed_at = _yahoo_completed_at(order_no) or int(time.time())
     if not newly_cancelled:
         existing.save()
+        if existing.platform == "mercari":
+            fill_buyer_name(order_no)
         return "updated"
     # 同步把订单写成 cancelled（雅虎交易页 / 煤炉列表）：与手动取消同口径回吐库存，同一事务
     from ....db_manage.database import DatabaseManager

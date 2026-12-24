@@ -329,7 +329,9 @@ Key tables in `backend/src/db_manage/models/`:
 - **purchase_items**: 购入商品（Mercari 「購入した商品」）。一行 = 一件购入商品，唯一键
   `(order_id, item_id)`，不是 `order_id` —— まとめ買い 一笔订单带多件。见 購入した商品 below。
   `settlement_status` / `owner_user_id` 是**代购结算**，与出售结算是两套账，见 代购结算 below。
-- **orders**: Orders synced from Mercari/Yahoo
+- **orders**: Orders synced from Mercari/Yahoo. `buyer_name`（煤炉）**不能取 `items/get_items` 的 `buyer.name`**——恒为占位符
+  `dont-use-this`；由 `use_mercari/get_order/buyer_name.py` 从本单留言 → 待发货待办文案「〇〇さんが…」→ 同买家其他单的留言取，
+  订单入库 / 新待发货待办 / 留言落库三处触发，只填空值。改之前入库的二百多笔占位符按要求没有清理。
 - **image_embeddings**: DINOv2 vectors for inventory image search (see Auxiliary Subsystems)
 - **image_assets**: `/imges/<file>` → where that image actually lives. Only images that were moved
   to the image host get a row; no row = still a local file. See 图床存储 below.

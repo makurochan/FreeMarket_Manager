@@ -95,16 +95,13 @@
             <el-button type="primary" plain @click="openBarcodeSearch">{{ t('inventory.barcodeSearch') }}</el-button>
             <el-button type="primary" plain :disabled="archive" @click="openImageSearch">{{ t('inventory.imageSearch') }}</el-button>
             <el-button
-              v-if="$can('inventory:warehouse') || $can('inventory:series') || $can('inventory:combine') || $can('inventory:delete')"
+              v-if="$can('inventory:series') || $can('inventory:combine') || $can('inventory:delete')"
               :disabled="archive"
               @click="enterListingPickMode()"
             >{{ t('inventory.multiSelect') }}</el-button>
           </template>
           <template v-else>
             <span class="listing-pick-count">{{ t('inventory.selectedCount', { count: listingPickIds.size }) }}</span>
-            <el-button v-if="$can('inventory:warehouse')" type="primary" :disabled="!listingPickIds.size" @click="openBatchWarehouseDialog">
-              {{ t('inventory.batchChangeWarehouse') }}
-            </el-button>
             <el-button v-if="$can('inventory:series')" type="primary" :disabled="!listingPickIds.size" @click="openSeriesDialog">
               {{ t('inventory.seriesAdd') }}
             </el-button>
@@ -2117,30 +2114,6 @@
     </el-dialog>
 
     <el-dialog
-      v-model="batchWarehouseDialogVisible"
-      :title="t('inventory.batchChangeWarehouse')"
-      :width="isMobile ? '94vw' : '480px'"
-      destroy-on-close
-    >
-      <p class="cell-muted">{{ t('inventory.batchWarehouseHint', { count: listingPickIds.size }) }}</p>
-      <el-cascader
-        v-model="batchWarehousePath"
-        :options="warehouseCascaderOptionsWithDefault"
-        :props="warehouseCascaderProps"
-        separator="-"
-        :placeholder="t('inventory.warehouseShelfArrowPlaceholder')"
-        popper-class="product-type-cascader-popper"
-        style="width: 100%"
-      />
-      <template #footer>
-        <el-button @click="batchWarehouseDialogVisible = false">{{ t('common.cancel') }}</el-button>
-        <el-button type="primary" :loading="batchWarehouseSubmitting" @click="submitBatchWarehouse">
-          {{ t('common.confirm') }}
-        </el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog
       v-model="noCodeInboundVisible"
       :title="t('inventory.noCodeInbound')"
       :width="isMobile ? '94vw' : '480px'"
@@ -2664,7 +2637,17 @@
       </template>
     </el-dialog>
 
-    <!-- ===== 图片搜索弹窗 ===== -->
+    <!-- 图片搜索的选图入口：放在弹窗外，触屏设备不开弹窗、直接点它唤起系统相机 -->
+    <input
+      ref="fileInputImageSearch"
+      type="file"
+      accept="image/*"
+      :capture="isTouchDevice ? 'environment' : undefined"
+      style="display:none"
+      @change="onImageSearchFileChange"
+    />
+
+    <!-- ===== 图片搜索弹窗（仅桌面端） ===== -->
     <el-dialog
       v-model="imageSearchVisible"
       :title="t('inventory.imageSearch')"
@@ -2681,13 +2664,6 @@
         <div class="image-search-dropzone-main">{{ t('inventory.imageSearchDropHint') }}</div>
         <div class="image-search-dropzone-sub">{{ t('inventory.imageSearchPasteHint') }}</div>
       </div>
-      <input
-        ref="fileInputImageSearch"
-        type="file"
-        accept="image/*"
-        style="display:none"
-        @change="onImageSearchFileChange"
-      />
       <div
         v-if="imageSearchIndexStatus?.state === 'indexing'"
         class="image-search-index-tip"

@@ -86,7 +86,7 @@ class OrderModel(_AggregateMixin, _QueryMixin, BaseModel):
                 'not_null': False,
                 'default': None,
             },
-            # 买家显示名（Mercari buyer.name / 雅虎 購入者），仅新入库订单写入，历史行为空
+            # 买家显示名（煤炉见 use_mercari/get_order/buyer_name.py / 雅虎 購入者），仅新入库订单写入，历史行为空
             'buyer_name': {
                 'type': 'TEXT',
                 'not_null': False,

@@ -1,7 +1,7 @@
 import { defineComponent, ref, computed, watch, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue'
 import { useLatest } from '@/composables/useLatest.js'
 import { ElMessage } from '@/utils/notify'
-import { ElMessageBox } from 'element-plus'
+import { ElLoading, ElMessageBox } from 'element-plus'
 import { WarningFilled } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -566,17 +566,13 @@ export default defineComponent({
       editActiveTab.value = 'batches'
     }
 
-    /** 「多选商品」模式：勾选后可批量改库存位置，或创建组合商品 */
+    /** 「多选商品」模式：勾选后可加入系列、创建组合商品或删除 */
     const listingPickMode = ref(false)
     /** 已选中的库存 id 集合 */
     const listingPickIds = ref(new Set())
     /** id → 勾选当时的整行。分页/滚动窗口下，别的页勾中的行不在 list.value 里，
      *  确认操作时只能从这里取 */
     const listingPickRows = new Map()
-    /** 批量修改库存位置弹窗 */
-    const batchWarehouseDialogVisible = ref(false)
-    const batchWarehousePath = ref([])
-    const batchWarehouseSubmitting = ref(false)
     /** 工具栏「无码入库」：先选货架，再打开商品入库表单并直接拍照 */
     const noCodeInboundVisible = ref(false)
     const noCodeInboundPath = ref([])
@@ -610,6 +606,10 @@ export default defineComponent({
     const cameraInputRef = ref()
     const isMobile = ref(false)
     const isIOS = ref(false)
+    /** 手机 / 平板（主输入是手指）：iPad 接了触控板时 pointer 可能是 fine，所以另看 isIOS */
+    const isTouchDevice = computed(
+      () => isIOS.value || (window.matchMedia?.('(pointer: coarse)').matches ?? false)
+    )
     /** iOS 或存在 getUserMedia 时，file input 可加 capture 走相机；否则纯上传 */
     const canPickImageWithCamera = computed(
       () => isIOS.value || typeof navigator.mediaDevices?.getUserMedia === 'function'
@@ -3899,7 +3899,7 @@ export default defineComponent({
       return Number(row?.quantity ?? 0) > 0
     }
 
-    /** 进入「多选商品」：勾选任意库存行，再选「修改库存位置」或「组合商品」。
+    /** 进入「多选商品」：勾选任意库存行，再选「加入系列」「组合商品」或「删除」。
      *  勾选本身不设限制，组合的条件（isListingPickSelectable）在点「组合商品」时才校验 */
     async function enterListingPickMode() {
       listingPickMode.value = true
@@ -4134,74 +4134,6 @@ export default defineComponent({
       }
       await exitListingPickMode()
       openCombinedProductDialog(picked)
-    }
-
-    function openBatchWarehouseDialog() {
-      if (!listingPickIds.value.size) {
-        ElMessage.warning(t('inventory.pickAtLeastOne'))
-        return
-      }
-      batchWarehousePath.value = []
-      batchWarehouseDialogVisible.value = true
-    }
-
-    /** 批量修改库存位置。组合商品不占货位（列表里该列显示「-」），跳过 */
-    async function submitBatchWarehouse() {
-      if (!batchWarehousePath.value?.length) {
-        ElMessage.warning(t('inventory.pickWarehouseFirst'))
-        return
-      }
-      const newId = warehouseIdFromCascaderPath(batchWarehousePath.value)
-      const rows = [...listingPickIds.value]
-        .map((id) => listingPickRows.get(id))
-        .filter((r) => r && Number(r.is_combined || 0) !== 1)
-      const skipped = listingPickIds.value.size - rows.length
-      if (!rows.length) {
-        ElMessage.warning(t('inventory.batchWarehouseNoTarget'))
-        return
-      }
-      if (!(await confirmShelfChange(t('inventory.shelfChangeBatchConfirm', {
-        count: rows.length, to: shelfChangeLabel(newId),
-      })))) return
-      batchWarehouseSubmitting.value = true
-      let ok = 0
-      const failed = []
-      try {
-        for (const r of rows) {
-          if ((r.warehouse_id || null) === newId) {
-            ok += 1
-            continue
-          }
-          try {
-            await invApi.update(r.id, { warehouse_id: newId })
-            ok += 1
-          } catch {
-            failed.push(r.id)
-          }
-        }
-      } finally {
-        batchWarehouseSubmitting.value = false
-      }
-      if (failed.length) {
-        // 只留下失败的那几条勾选，弹窗不关，可直接重试
-        ElMessage.error(t('inventory.batchWarehousePartialFailed', {
-          ok,
-          failed: failed.map((id) => `#${id}`).join('、')
-        }))
-        listingPickIds.value = new Set(failed)
-        for (const id of [...listingPickRows.keys()]) {
-          if (!listingPickIds.value.has(id)) listingPickRows.delete(id)
-        }
-        await load({ resetPage: false })
-        return
-      }
-      batchWarehouseDialogVisible.value = false
-      ElMessage.success(
-        skipped > 0
-          ? t('inventory.batchWarehouseDoneSkipped', { count: ok, skipped })
-          : t('inventory.batchWarehouseDone', { count: ok })
-      )
-      await exitListingPickMode()
     }
 
     /** 多选删除：逐条走单件删除接口（假删除；有出品任务排队的会被后端 409 挡下） */
@@ -5870,6 +5802,11 @@ export default defineComponent({
     }
 
     function openImageSearch() {
+      if (isTouchDevice.value) {
+        // 必须在点击事件里同步触发，隔了 await 浏览器会拦
+        fileInputImageSearch.value?.click()
+        return
+      }
       imageSearchVisible.value = true
       refreshImageSearchStatus()
     }
@@ -5881,6 +5818,10 @@ export default defineComponent({
         return
       }
       imageSearchLoading.value = true
+      // 触屏设备没有弹窗可转圈，用全屏加载提示
+      const mask = isTouchDevice.value
+        ? ElLoading.service({ lock: true, text: t('inventory.imageSearchSearching') })
+        : null
       try {
         const res = await invApi.imageSearch(file)
         const results = res?.results || []
@@ -5889,6 +5830,8 @@ export default defineComponent({
           const st = res?.index
           if (st?.state === 'indexing') {
             ElMessage.warning(t('inventory.imageSearchIndexing', { done: st.done, total: st.total }))
+          } else if (st?.state === 'error') {
+            ElMessage.error(st.message)
           } else {
             ElMessage.info(t('inventory.imageSearchNoMatch'))
           }
@@ -5912,6 +5855,7 @@ export default defineComponent({
         /* 拦截器已提示（含模型未就绪 503） */
       } finally {
         imageSearchLoading.value = false
+        mask?.close()
       }
     }
 
@@ -6196,6 +6140,7 @@ export default defineComponent({
       cameraInputRef,
       isMobile,
       isIOS,
+      isTouchDevice,
       canPickImageWithCamera,
       formImageUploadTip,
       barcodePickButtonLabel,
@@ -6484,11 +6429,6 @@ export default defineComponent({
       onCardClick,
       closeAllInlineEditors,
       confirmListingPick,
-      batchWarehouseDialogVisible,
-      batchWarehousePath,
-      batchWarehouseSubmitting,
-      openBatchWarehouseDialog,
-      submitBatchWarehouse,
       pickDeleteSubmitting,
       submitPickDelete,
       triggerInventoryImageFilePick,
