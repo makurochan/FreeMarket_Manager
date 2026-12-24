@@ -1344,7 +1344,7 @@ export default defineComponent({
     // 栏宽不再按内容累加：右侧图片/组成明细是定宽，剩下的都给表单栏
     const productEditDialogWidth = computed(() =>
       // 左侧多一栏「同条码商品」时整体放宽，表单栏不被挤窄
-      isMobile.value ? '96vw' : showBarcodeSiblings.value ? 'min(86vw, 1420px)' : 'min(70vw, 1200px)'
+      isMobile.value ? '96vw' : showBarcodeSiblings.value ? 'min(96vw, 1420px)' : 'min(96vw, 1200px)'
     )
 
     const rules = computed(() => ({
@@ -1638,6 +1638,7 @@ export default defineComponent({
     }
 
     function displayWarehouseLocation(row) {
+      if (Number(row?.is_combined || 0) === 1) return '-' // 组合商品没有所属货架
       const parts = [row?.inv_wh_name, row?.inv_shelf_name, row?.inv_shelf_code]
         .map((v) => String(v ?? '').trim())
         .filter(Boolean)
@@ -1750,12 +1751,88 @@ export default defineComponent({
       return Number.isFinite(normalized) ? normalized : null
     }
 
-    async function saveWarehouseInline(row, path) {
+    /** 手动改所属货架前的二次确认（扫码枪入库 / 归类不走这里，扫到即生效） */
+    async function confirmShelfChange(message) {
+      try {
+        await ElMessageBox.confirm(message, t('inventory.shelfChangeTitle'), {
+          type: 'warning',
+          confirmButtonText: t('common.confirm'),
+          cancelButtonText: t('common.cancel'),
+        })
+        return true
+      } catch {
+        return false
+      }
+    }
+    function shelfChangeLabel(wid) {
+      return wid == null ? t('inventory.defaultWarehouse') : shelfPlaceLabel(shelfById(wid)) || `#${wid}`
+    }
+    function confirmItemShelfChange(name, fromId, toId) {
+      return confirmShelfChange(t('inventory.shelfChangeConfirm', {
+        name: name || t('inventory.unnamed'), from: shelfChangeLabel(fromId), to: shelfChangeLabel(toId),
+      }))
+    }
+
+    /** 各货架下拉的 key：+1 重建 = 收起并还原成当前货架（取消修改、扫码后用） */
+    const shelfPickerRev = ref(0)
+    /** 批次页改某一批的所属货架（仅管理员） */
+    async function saveBatchShelf(row, path) {
       const newId = warehouseIdFromCascaderPath(path)
-      if ((row.warehouse_id || null) === newId) {
-        editingWarehouseRowId.value = null
+      const oldId = row.warehouse_id ?? null
+      if (oldId === newId) return
+      if (!(await confirmItemShelfChange(`${form.value.name || t('inventory.unnamed')} #${row.batch_no || '-'}`, oldId, newId))) {
+        shelfPickerRev.value += 1
         return
       }
+      await inventoryBatches.saveBatchField(row, 'warehouse_id', newId)
+    }
+
+    /** 正打开着的货架下拉（批次行 / 列表行 / 表单货架）：此时扫码枪扫货架码 = 直接改这一处，不弹确认 */
+    let openShelfPicker = null
+    function onShelfPickerVisible(visible, kind, row = null) {
+      if (visible) openShelfPicker = { kind, row, formId: form.value.id }
+      else if (openShelfPicker?.kind === kind && openShelfPicker.row === row) openShelfPicker = null
+    }
+
+    async function applyShelfScan(picker, wid) {
+      // 扫完一律收起：留着不关的话，下一次扫码会落到别处
+      openShelfPicker = null
+      shelfPickerRev.value += 1
+      editingWarehouseRowId.value = null
+      if (!shelfById(wid)) {
+        try { warehouses.value = await warehouseApi.list() } catch { /* 拦截器已提示 */ }
+      }
+      if (!shelfById(wid)) {
+        ElMessage.warning(t('inventory.scannerShelfUnknown', { id: wid }))
+        return
+      }
+      if (picker.kind === 'row') {
+        if (Number(picker.row.warehouse_id || 0) !== wid) await applyWarehouseInline(picker.row, wid)
+        return
+      }
+      // 等货架列表期间表单被关了 / 切到了别的商品
+      if (!dialogVisible.value || form.value.id !== picker.formId) return
+      if (picker.kind === 'form') {
+        form.value.warehouse_id = wid
+        syncWarehouseCascaderPathByWarehouseId(wid)
+        formRef.value?.validateField('warehouse_id')
+        return
+      }
+      if (Number(picker.row.warehouse_id || 0) === wid) return
+      if (await inventoryBatches.saveBatchField(picker.row, 'warehouse_id', wid)) {
+        ElMessage.success(t('inventory.warehouseUpdated'))
+      }
+    }
+
+    async function saveWarehouseInline(row, path) {
+      const newId = warehouseIdFromCascaderPath(path)
+      editingWarehouseRowId.value = null
+      if ((row.warehouse_id || null) === newId) return
+      if (!(await confirmItemShelfChange(row.name, row.warehouse_id || null, newId))) return
+      await applyWarehouseInline(row, newId)
+    }
+
+    async function applyWarehouseInline(row, newId) {
       try {
         await invApi.update(row.id, { warehouse_id: newId })
         row.warehouse_id = newId
@@ -1773,8 +1850,8 @@ export default defineComponent({
           row.inv_shelf_code = null
         }
         ElMessage.success(t('inventory.warehouseUpdated'))
-      } finally {
-        editingWarehouseRowId.value = null
+      } catch {
+        // 错误由拦截器提示
       }
     }
 
@@ -3587,7 +3664,6 @@ export default defineComponent({
       const sameCategory = rows.every((r) => r.category_id === first.category_id)
       const sameType = rows.every((r) => r.product_type_id === first.product_type_id)
       const sameOwner = rows.every((r) => r.owner_user_id === first.owner_user_id)
-      const sameWarehouse = rows.every((r) => r.warehouse_id === first.warehouse_id)
       combinedProductRows.value = rows.map((r) => ({ ...r, combine_quantity: 1 }))
       combinedProductForm.value = {
         name: t('inventory.combinedDefaultName', { names: rows.map((r) => String(r.name || '').trim()).filter(Boolean).join(' + ') || t('inventory.combinedProduct') }),
@@ -3597,7 +3673,6 @@ export default defineComponent({
         category_id: sameCategory ? first.category_id : null,
         product_type_id: sameType ? first.product_type_id : null,
         owner_user_id: sameOwner ? first.owner_user_id : null,
-        warehouse_id: sameWarehouse ? first.warehouse_id : null,
         /** 组合商品不继承来源库存的正/背面图，需在编辑中单独上传 */
         image_front: null,
         image_back: null
@@ -3645,7 +3720,6 @@ export default defineComponent({
         category_id: combinedProductForm.value.category_id || null,
         product_type_id: combinedProductForm.value.product_type_id || null,
         owner_user_id: combinedProductForm.value.owner_user_id || null,
-        warehouse_id: combinedProductForm.value.warehouse_id || null,
         listing_title: name,
         listing_body: desc || null,
         image_front: null,
@@ -4086,6 +4160,9 @@ export default defineComponent({
         ElMessage.warning(t('inventory.batchWarehouseNoTarget'))
         return
       }
+      if (!(await confirmShelfChange(t('inventory.shelfChangeBatchConfirm', {
+        count: rows.length, to: shelfChangeLabel(newId),
+      })))) return
       batchWarehouseSubmitting.value = true
       let ok = 0
       const failed = []
@@ -4911,7 +4988,8 @@ export default defineComponent({
       } catch {
         return
       }
-      const tab = editActiveTab.value
+      // 组合相关的标签页不是每件商品都有，切过去就停在默认页
+      const tab = ['components', 'combos'].includes(editActiveTab.value) ? 'listing' : editActiveTab.value
       const saved = formAutosaved
       openDialog(row)
       formAutosaved = saved
@@ -5374,6 +5452,7 @@ export default defineComponent({
       }
       if (!dialogVisible.value) return // 等货架列表期间表单被关了
       inventoryBatches.newBatch.value.warehouse_id = wid
+      shelfPickerRev.value += 1
       editActiveTab.value = 'batches'
     }
 
@@ -5507,6 +5586,14 @@ export default defineComponent({
       if (archive) return // 历史库存页不接扫码枪（扫码会走入库流程）
       const code = String(rawCode || '').trim()
       if (!code) return
+      const shelfWid = openShelfPicker ? parseWarehouseQr(code) : null
+      if (shelfWid != null) {
+        // 先取出再失焦：失焦会收起下拉、清掉 openShelfPicker
+        const picker = openShelfPicker
+        focusedEl?.blur()
+        applyShelfScan(picker, shelfWid)
+        return
+      }
       if (dialogVisible.value) {
         // 详情表单开着（包括从扫码结果点开、盖在扫码弹窗上的）：货架码 → 选批次货架；
         // 其余当作本商品的产品条码录入（不进入库流程）
@@ -6262,6 +6349,9 @@ export default defineComponent({
       saveCategoryInlineFromPath,
       saveProductTypeInline,
       saveWarehouseInline,
+      saveBatchShelf,
+      shelfPickerRev,
+      onShelfPickerVisible,
       getInlineWarehousePath,
       saveOwnerInline,
       startCreateCategory,

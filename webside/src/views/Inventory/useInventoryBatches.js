@@ -106,12 +106,14 @@ export function useInventoryBatches({ form, warehouseTreeMeta, t, onItemUpdated,
   }
 
   async function saveBatchField(row, field, value) {
-    if (!batchesEnabled.value || !row?.id) return
+    if (!batchesEnabled.value || !row?.id) return false
     try {
       applyResult(await api.updateBatch(Number(form.value.id), row.id, { [field]: value }))
+      return true
     } catch {
       // 失败时重拉，把行内输入还原成库里的值
       loadBatches(true)
+      return false
     }
   }
 

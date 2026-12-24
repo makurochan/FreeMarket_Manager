@@ -89,7 +89,9 @@ def effective_line_warehouses(db: DatabaseManager, line_ids: Iterable[int]) -> D
         f"""
         SELECT l.[id], l.[inventory_id], l.[warehouse_id],
                COALESCE(l.[is_stocked_out], 0), COALESCE(l.[stock_deducted], 0),
-               COALESCE(p.[warehouse_id], po.[warehouse_id])
+               CASE WHEN COALESCE(p.[is_combined], po.[is_combined], 0) = 1 THEN NULL
+                    ELSE COALESCE(p.[warehouse_id], po.[warehouse_id]) END,
+               COALESCE(p.[is_combined], po.[is_combined], 0)
         FROM [order_outbound_lines] l
         LEFT JOIN [inventory] p ON p.[id] = l.[inventory_id] AND COALESCE(l.[inventory_archived], 0) = 0
         LEFT JOIN [inventory_old] po ON po.[id] = l.[inventory_id] AND l.[inventory_archived] = 1
@@ -100,9 +102,11 @@ def effective_line_warehouses(db: DatabaseManager, line_ids: Iterable[int]) -> D
     pending_inv = [r[1] for r in rows if r[1] is not None and not (int(r[3]) or int(r[4]))]
     alloc = _pending_allocation(db, pending_inv)
     out: Dict[int, Optional[int]] = {}
-    for lid, _inv_id, snap, stocked, deducted, inv_wid in rows:
+    for lid, _inv_id, snap, stocked, deducted, inv_wid, combined in rows:
         lid = int(lid)
-        if (int(stocked) or int(deducted)) and snap is not None:
+        if int(combined) and not int(stocked):
+            out[lid] = None  # 组合商品没有所属货架，去各来源商品的货架拣货；已出库的历史快照照旧显示
+        elif (int(stocked) or int(deducted)) and snap is not None:
             out[lid] = snap
         elif lid in alloc:
             out[lid] = alloc[lid]
@@ -123,7 +127,10 @@ def line_warehouse_for_deduction(db: DatabaseManager, line_id: int, inv_id: int)
         f"SELECT [warehouse_id] FROM [inventory_batches] "
         f"WHERE [inventory_id] = ? AND [quantity] > 0 AND {ONSHORE_COND} {_FIFO_ORDER} LIMIT 1",
         (int(inv_id),),
-    ) or db.execute_query("SELECT [warehouse_id] FROM [inventory] WHERE [id] = ? LIMIT 1", (int(inv_id),))
+    ) or db.execute_query(
+        "SELECT [warehouse_id] FROM [inventory] WHERE [id] = ? AND COALESCE([is_combined], 0) = 0 LIMIT 1",
+        (int(inv_id),),
+    )
     return rows[0][0] if rows else None
 
 

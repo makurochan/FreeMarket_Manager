@@ -196,7 +196,7 @@ def _query_inventory_with_joins(
                COALESCE(bt.transit_qty, 0) AS transit_quantity
         FROM [inventory] p
         LEFT JOIN [categories] c ON c.id = p.category_id
-        LEFT JOIN [warehouses] w ON w.id = p.warehouse_id
+        LEFT JOIN [warehouses] w ON w.id = p.warehouse_id AND COALESCE(p.is_combined, 0) = 0
         LEFT JOIN [product_type_category_mappings] ptcm
                ON ptcm.mapping_id = CAST(p.product_type_id AS TEXT)
         LEFT JOIN [users] u ON u.id = p.owner_user_id

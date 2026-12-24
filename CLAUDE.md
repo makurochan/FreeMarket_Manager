@@ -688,6 +688,12 @@ header, not cookies, so the dangerous wildcard+credentials combination never occ
      proxy). A 公開停止中 item has no public page; detail sync then falls back to the edit page's
      `img` tags, stripping the `auc-pctr.c.yimg.jp/i/` prefix and query (that fallback is
      unverified live). `image_mgmt_ids._download` whitelists `.yimg.jp` on top of Mercari's CDN.
+   - **Mercari orders that sold before their first on-sale sync** (sold within seconds of listing, so no
+     `on_sale_items` row ever existed) decode their photos during order detail backfill:
+     `apply_item_info_to_order` → `get_order/order_photos.py::ensure_mercari_order_image_ids`, only when the
+     order has no outbound lines and no stored result. Plain HTTP, no browser: the original URL is derived from
+     the order thumbnail (`item/detail/orig/photos/{item_id}_{n}.jpg`, n contiguous from 1; the CDN answers 403
+     past the last one). Any other download error writes nothing, and so does "nothing found" — the next refresh retries.
    - **What counts as "one item per photo" is `is_photo_bundle(title, description, platform)`**,
      deliberately wider than `_is_matome_listing_bundle_by_title_and_description`: a Yahoo title
      containing 「まとめ買い」 (or 「まとめ商品」) qualifies even when the description has no

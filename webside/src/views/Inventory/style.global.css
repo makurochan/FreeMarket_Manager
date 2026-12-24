@@ -396,6 +396,19 @@
 .product-dialog--edit.el-dialog {
   --el-dialog-border-radius: 8px;
 }
+/* 编辑弹窗放宽到 96vh：出品设置整块摊开也放得下，不用在里面滚 */
+.product-dialog.product-dialog--edit.el-dialog {
+  margin: auto !important; /* 配合 align-center 上下左右居中 */
+  max-height: calc(96 * var(--app-vh));
+}
+/* 矮屏（笔记本）：上下留白收到最小，断点与 style.css 的矮屏规则一致 */
+@media (min-width: 769px) and (max-height: 880px) {
+  .product-dialog.product-dialog--edit.el-dialog {
+    padding-top: 8px;
+    padding-bottom: 8px;
+    max-height: calc(100 * var(--app-vh) - 8px);
+  }
+}
 .product-dialog .el-dialog__header {
   padding-bottom: 10px;
 }

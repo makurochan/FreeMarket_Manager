@@ -91,7 +91,6 @@ class CombinedInventoryCreate(PydanticModel):
     category_id: Optional[int] = None
     product_type_id: Optional[int] = None
     owner_user_id: Optional[int] = None
-    warehouse_id: Optional[int] = None
     price: int = 0
     quantity: int = 1
     description: Optional[str] = None

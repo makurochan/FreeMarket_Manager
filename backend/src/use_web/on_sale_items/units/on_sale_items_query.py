@@ -127,7 +127,7 @@ def _attach_inventory_by_item_id(items: list) -> None:
             TRIM(IFNULL(w.[name], '')) AS wh_code,
             i.[owner_user_id]
         FROM [inventory] i
-        LEFT JOIN [warehouses] w ON w.[id] = i.[warehouse_id]
+        LEFT JOIN [warehouses] w ON w.[id] = i.[warehouse_id] AND COALESCE(i.[is_combined], 0) = 0
         LEFT JOIN [users] u ON u.[id] = i.[owner_user_id]
         LEFT JOIN {_combined_agg} cr ON cr.src_id = i.[id]
         WHERE TRIM(IFNULL(i.[mercari_item_id], '')) != ''

@@ -406,7 +406,7 @@
               placement="bottom-start"
               width="auto"
               popper-class="inline-edit-popover inline-edit-popover--cascader"
-              @update:visible="(v) => { editingWarehouseRowId = v ? row.id : null }"
+              @update:visible="(v) => { editingWarehouseRowId = v ? row.id : null; onShelfPickerVisible(v, 'row', row) }"
             >
               <template #reference>
                 <div class="editable-cell">{{ displayWarehouseLocation(row) }}</div>
@@ -594,6 +594,7 @@
       v-model="dialogVisible"
       :width="productEditDialogWidth"
       class="product-dialog product-dialog--edit"
+      align-center
       :show-close="false"
       destroy-on-close
       :before-close="handleProductDialogClose"
@@ -846,30 +847,30 @@
                 @blur="applyQuantityEditToForm"
               />
             </el-form-item>
-            <!-- 组合商品过去不显示这一栏（旧三栏布局挤不下），可组合商品建档时是能带
-                 warehouse_id 的，藏起来就变成「建得进、看不到、改不了」。现在字段会自动
-                 换行，没有再藏的理由。
-                 紧跟在库存数量右边，并显示「仓库-货架名-货架号」完整路径：只显示末级的
-                 货架号（"01"、"A-3"）在多个仓库里会重复，光看选中值分不出是哪个仓库的。 -->
-            <!-- 已建档的普通商品各批次各自选仓位（「批次」页），这里只在新建（首批仓位）
-                 与组合商品时出现 -->
+            <!-- 只在新建商品时选首批仓位，显示「仓库-货架名-货架号」完整路径（只看货架号会重名）。
+                 已建档的普通商品在「批次」页改；组合商品没有所属货架，货在各来源商品的货架上 -->
             <el-form-item
-              v-if="!batchesEnabled"
+              v-if="!batchesEnabled && Number(form.is_combined || 0) !== 1"
               class="pef-field--shelf"
-              :label="form.id ? t('inventory.belongingShelf') : t('inventory.firstBatchShelf')"
+              :label="t('inventory.firstBatchShelf')"
               prop="warehouse_id"
             >
               <!-- 同上：不用叉号，改用带「默认仓库」节点的选项表回到未分配货位 -->
-              <el-cascader
-                v-model="warehouseCascaderPath"
-                :options="warehouseCascaderOptionsWithDefault"
-                :props="warehouseCascaderProps"
-                separator="-"
-                :placeholder="t('inventory.warehouseShelfArrowPlaceholder')"
-                class="pef-shelf-cascader"
-                popper-class="product-type-cascader-popper"
-                @change="handleWarehouseCascaderChange"
-              />
+              <!-- el-cascader 不透传自定义属性，扫码标记只能加在外层 -->
+              <div class="scanner-capture-wrap" data-scanner-capture>
+                <el-cascader
+                  :key="shelfPickerRev"
+                  v-model="warehouseCascaderPath"
+                  :options="warehouseCascaderOptionsWithDefault"
+                  :props="warehouseCascaderProps"
+                  separator="-"
+                  :placeholder="t('inventory.warehouseShelfArrowPlaceholder')"
+                  class="pef-shelf-cascader"
+                  popper-class="product-type-cascader-popper"
+                  @visible-change="(v) => onShelfPickerVisible(v, 'form')"
+                  @change="handleWarehouseCascaderChange"
+                />
+              </div>
             </el-form-item>
             <!-- 四个只读计数接在货架右边，放不下时整组换到下一行。
                  配色与列表页同名列一一对应：
@@ -968,9 +969,11 @@
             <span class="pef-section__title">{{ t('inventory.sectionListingFields') }}</span>
           </div>
           <div class="pef-grid">
-            <el-form-item v-if="Number(form.is_combined || 0) !== 1 && form.product_barcode" :label="t('inventory.variant')">
+            <!-- 没有条码时款式不可选，但仍占位：否则后面的字段整体错一格，两种商品排列不一样 -->
+            <el-form-item v-if="Number(form.is_combined || 0) !== 1" :label="t('inventory.variant')">
                 <el-select
                   v-model="form.variant_no"
+                  :disabled="!form.product_barcode || archive || formReadonly"
                   :placeholder="t('inventory.variantNone')"
                   clearable
                   :value-on-clear="null"
@@ -1272,18 +1275,21 @@
                     <el-tag v-if="row.stage === 'transit'" type="warning" size="small" effect="light">
                       {{ t('inventory.batchInTransit', { no: row.shipment_tracking_no || ('#' + row.shipment_id) }) }}
                     </el-tag>
-                    <el-cascader
-                      v-else-if="isAdmin && !archive"
-                      :model-value="warehousePathOf(row.warehouse_id)"
-                      :options="warehouseCascaderOptionsWithDefault"
-                      :props="warehouseCascaderProps"
-                      :placeholder="row.warehouse_name || ''"
-                      separator="-"
-                      size="small"
-                      class="pef-batch-shelf-edit"
-                      popper-class="product-type-cascader-popper"
-                      @change="(p) => saveBatchField(row, 'warehouse_id', warehouseIdOfPath(p))"
-                    />
+                    <div v-else-if="isAdmin && !archive" class="scanner-capture-wrap" data-scanner-capture>
+                      <el-cascader
+                        :key="shelfPickerRev"
+                        :model-value="warehousePathOf(row.warehouse_id)"
+                        :options="warehouseCascaderOptionsWithDefault"
+                        :props="warehouseCascaderProps"
+                        :placeholder="row.warehouse_name || ''"
+                        separator="-"
+                        size="small"
+                        class="pef-batch-shelf-edit"
+                        popper-class="product-type-cascader-popper"
+                        @visible-change="(v) => onShelfPickerVisible(v, 'batch', row)"
+                        @change="(p) => saveBatchShelf(row, p)"
+                      />
+                    </div>
                     <span v-else class="pef-batch-shelf-text" :class="{ 'cell-muted': !row.warehouse_name }">
                       {{ row.warehouse_name || t('inventory.defaultWarehouse') }}
                     </span>
@@ -1414,17 +1420,20 @@
                   :clearable="false"
                   class="pef-batch-date"
                 />
-                <el-cascader
-                  :model-value="warehousePathOf(newBatch.warehouse_id)"
-                  :options="warehouseCascaderOptionsWithDefault"
-                  :props="warehouseCascaderProps"
-                  separator="-"
-                  size="small"
-                  class="pef-batch-shelf"
-                  popper-class="product-type-cascader-popper"
-                  data-scanner-capture
-                  @change="(p) => { newBatch.warehouse_id = warehouseIdOfPath(p) }"
-                />
+                <!-- el-cascader 不透传自定义属性，扫码标记只能加在外层 -->
+                <div class="scanner-capture-wrap" data-scanner-capture>
+                  <el-cascader
+                    :key="shelfPickerRev"
+                    :model-value="warehousePathOf(newBatch.warehouse_id)"
+                    :options="warehouseCascaderOptionsWithDefault"
+                    :props="warehouseCascaderProps"
+                    separator="-"
+                    size="small"
+                    class="pef-batch-shelf"
+                    popper-class="product-type-cascader-popper"
+                    @change="(p) => { newBatch.warehouse_id = warehouseIdOfPath(p) }"
+                  />
+                </div>
                 <el-select
                   v-model="newBatch.quantity"
                   size="small"
@@ -1580,6 +1589,112 @@
               v-if="!linkedItemsLoading && !linkedListings.length && !linkedSold.length && !linkedManualOutbounds.length"
               class="pef-linked-empty"
             >{{ t('inventory.noLinkedItems') }}</div>
+          </div>
+        </el-tab-pane>
+
+        <!-- 组合商品的组成明细 / 本商品被用在哪些组合里 -->
+        <el-tab-pane v-if="showCombinedEditDetail" name="components">
+          <template #label>
+            {{ t('inventory.combinedComponentsDetail') }}
+            <span v-if="combinedEditDetailRows.length" class="pef-tab-count">{{ combinedEditDetailRows.length }}</span>
+          </template>
+          <div v-loading="combinedEditDetailLoading" class="combined-edit-aside-list">
+            <div v-for="row in combinedEditDetailRows" :key="row.inventory_id" class="combo-card">
+              <!-- 点图看全部图片 -->
+              <div class="combo-card__thumb">
+                <el-image
+                  v-if="inventoryRowPrimaryImage(row)"
+                  class="combo-card__img"
+                  :src="thumbUrl(inventoryRowPrimaryImage(row))"
+                  :preview-src-list="combinedAsideImagePreviewList(row)"
+                  :hide-on-click-modal="true"
+                  :preview-teleported="true"
+                  :z-index="4000"
+                  fit="cover"
+                  referrerpolicy="no-referrer"
+                >
+                  <template #error><span class="combo-card__noimg">-</span></template>
+                </el-image>
+                <span v-else class="combo-card__noimg">{{ t('inventory.noImage') }}</span>
+                <span v-if="inventoryRowImages(row).length > 1" class="combo-card__count">1/{{ inventoryRowImages(row).length }}</span>
+              </div>
+              <div class="combo-card__body">
+                <div class="combo-card__name" :title="row.name">{{ row.name || '—' }}</div>
+                <div class="combo-card__meta">
+                  <span class="combo-card__id">#{{ row.inventory_id }}</span>
+                  <span>{{ t('inventory.perSet') }} <strong>{{ row.per_combo_quantity }}</strong></span>
+                  <span v-if="row.loadError" class="combo-card__err">{{ row.loadError }}</span>
+                  <!-- 库存不够凑一套时标红 -->
+                  <span v-else :class="{ 'combo-card__err': Number(row.current_quantity ?? 0) < Number(row.per_combo_quantity || 1) }">
+                    {{ t('inventory.stockColumn') }} <strong>{{ row.current_quantity ?? '—' }}</strong>
+                  </span>
+                </div>
+                <div class="combo-card__actions">
+                  <el-button
+                    v-if="!row.loadError"
+                    size="small"
+                    type="primary"
+                    plain
+                    @click="openCombinedComponentEdit(row)"
+                  >{{ t('inventory.viewComponentProduct') }}</el-button>
+                  <el-button
+                    size="small"
+                    type="danger"
+                    link
+                    :disabled="archive || combinedComponentRemoving || combinedEditDetailRows.length <= 1"
+                    @click="removeCombinedComponentRow(row)"
+                  >{{ t('inventory.removeCombinedComponent') }}</el-button>
+                </div>
+              </div>
+            </div>
+            <div v-if="!combinedEditDetailLoading && combinedEditDetailRows.length === 0" class="combined-edit-aside-empty">
+              {{ t('inventory.noCombinedItemsParsed') }}
+            </div>
+          </div>
+        </el-tab-pane>
+        <el-tab-pane v-if="showUsedInCombos" name="combos">
+          <template #label>
+            {{ t('inventory.usedInCombosTitle') }}
+            <span v-if="usedInCombosRows.length" class="pef-tab-count">{{ usedInCombosRows.length }}</span>
+          </template>
+          <div v-loading="usedInCombosLoading" class="combined-edit-aside-list">
+            <div v-for="row in usedInCombosRows" :key="row.combined_id" class="combo-card">
+              <!-- 点图看全部图片 -->
+              <div class="combo-card__thumb">
+                <el-image
+                  v-if="inventoryRowPrimaryImage(row)"
+                  class="combo-card__img"
+                  :src="thumbUrl(inventoryRowPrimaryImage(row))"
+                  :preview-src-list="combinedAsideImagePreviewList(row)"
+                  :hide-on-click-modal="true"
+                  :preview-teleported="true"
+                  :z-index="4000"
+                  fit="cover"
+                  referrerpolicy="no-referrer"
+                >
+                  <template #error><span class="combo-card__noimg">-</span></template>
+                </el-image>
+                <span v-else class="combo-card__noimg">{{ t('inventory.noImage') }}</span>
+                <span v-if="inventoryRowImages(row).length > 1" class="combo-card__count">1/{{ inventoryRowImages(row).length }}</span>
+              </div>
+              <div class="combo-card__body">
+                <div class="combo-card__name" :title="row.name">{{ row.name || '—' }}</div>
+                <div class="combo-card__meta">
+                  <span class="combo-card__id">#{{ row.combined_id }}</span>
+                  <span>{{ t('inventory.perSet') }} <strong>{{ row.per_combo_quantity }}</strong></span>
+                  <span>{{ t('inventory.combinedSetsLabel') }} <strong>{{ row.combo_quantity }}</strong></span>
+                  <span>{{ t('inventory.combinedReservedLabel') }} <strong>{{ row.reserved_quantity }}</strong></span>
+                </div>
+                <div class="combo-card__actions">
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    @click="openUsedInComboEdit(row)"
+                  >{{ t('inventory.viewCombinedProduct') }}</el-button>
+                </div>
+              </div>
+            </div>
           </div>
         </el-tab-pane>
         </el-tabs>
@@ -1748,147 +1863,6 @@
                 @change="handleInventoryImageFileChange"
               />
             </el-form-item>
-          </div>
-        </aside>
-        <aside
-          v-if="showCombinedEditDetail"
-          class="product-edit-dialog-layout__aside product-edit-dialog-layout__aside--combined"
-          v-loading="combinedEditDetailLoading"
-        >
-          <div class="combined-edit-aside-inner">
-          <div class="combined-edit-aside-title">{{ t('inventory.combinedComponentsDetail') }}</div>
-          <div class="combined-edit-aside-list">
-            <div
-              v-for="row in combinedEditDetailRows"
-              :key="row.inventory_id"
-              class="combined-edit-aside-item"
-            >
-              <div class="combined-edit-aside-item__thumb">
-                <el-image
-                  v-if="inventoryRowPrimaryImage(row)"
-                  class="combined-edit-aside-item__img"
-                  :src="thumbUrl(inventoryRowPrimaryImage(row))"
-                  :preview-src-list="combinedAsideImagePreviewList(row)"
-                  :hide-on-click-modal="true"
-                  :preview-teleported="true"
-                  :z-index="4000"
-                  fit="cover"
-                  referrerpolicy="no-referrer"
-                >
-                  <template #error>
-                    <span class="combined-edit-aside-item__img-fallback">-</span>
-                  </template>
-                </el-image>
-                <div v-else class="combined-edit-aside-item__img-placeholder">{{ t('inventory.noImage') }}</div>
-              </div>
-              <div class="combined-edit-aside-item__body">
-                <div class="combined-edit-aside-item__title-row">
-                  <div class="combined-edit-aside-item__title">
-                    {{ t('inventory.mgmtPrefix') }} {{ row.inventory_id }} · {{ row.name || '—' }}
-                  </div>
-                  <div class="combined-edit-aside-item__actions">
-                    <el-button
-                      v-if="!row.loadError"
-                      class="combined-edit-aside-item__jump"
-                      size="small"
-                      type="primary"
-                      link
-                      @click="openCombinedComponentEdit(row)"
-                    >{{ t('inventory.viewComponentProduct') }}</el-button>
-                    <el-button
-                      class="combined-edit-aside-item__remove"
-                      size="small"
-                      type="danger"
-                      link
-                      :disabled="archive || combinedComponentRemoving || combinedEditDetailRows.length <= 1"
-                      @click="removeCombinedComponentRow(row)"
-                    >{{ t('inventory.removeCombinedComponent') }}</el-button>
-                  </div>
-                </div>
-                <div class="combined-edit-aside-item__meta">
-                  <span>{{ t('inventory.perSet') }} <strong>{{ row.per_combo_quantity }}</strong></span>
-                  <span v-if="row.loadError" class="combined-edit-aside-item__err">{{ row.loadError }}</span>
-                  <span v-else>{{ t('inventory.stockColumn') }} <strong>{{ row.current_quantity ?? '—' }}</strong></span>
-                </div>
-
-                <div
-                  v-if="!row.loadError && inventoryRowImages(row).length > 1"
-                  class="combined-edit-aside-item__thumb-strip"
-                >
-                  <el-image
-                    v-for="(imgUrl, imgIdx) in inventoryRowImages(row).slice(1)"
-                    :key="`${row.inventory_id}-aside-${imgIdx}`"
-                    class="combined-edit-aside-item__img-mini"
-                    :src="thumbUrl(imgUrl, 64)"
-                    :preview-src-list="combinedAsideImagePreviewList(row)"
-                    :initial-index="imgIdx + 1"
-                    :hide-on-click-modal="true"
-                    :preview-teleported="true"
-                    :z-index="4000"
-                    fit="cover"
-                    referrerpolicy="no-referrer"
-                  />
-                </div>
-              </div>
-            </div>
-            <div v-if="!combinedEditDetailLoading && combinedEditDetailRows.length === 0" class="combined-edit-aside-empty">
-              {{ t('inventory.noCombinedItemsParsed') }}
-            </div>
-          </div>
-          </div>
-        </aside>
-        <aside
-          v-if="showUsedInCombos"
-          class="product-edit-dialog-layout__aside product-edit-dialog-layout__aside--combined"
-          v-loading="usedInCombosLoading"
-        >
-          <div class="combined-edit-aside-inner">
-          <div class="combined-edit-aside-title">{{ t('inventory.usedInCombosTitle') }}</div>
-          <div class="combined-edit-aside-list">
-            <div
-              v-for="row in usedInCombosRows"
-              :key="row.combined_id"
-              class="combined-edit-aside-item"
-            >
-              <div class="combined-edit-aside-item__thumb">
-                <el-image
-                  v-if="inventoryRowPrimaryImage(row)"
-                  class="combined-edit-aside-item__img"
-                  :src="thumbUrl(inventoryRowPrimaryImage(row))"
-                  :preview-src-list="combinedAsideImagePreviewList(row)"
-                  :hide-on-click-modal="true"
-                  :preview-teleported="true"
-                  :z-index="4000"
-                  fit="cover"
-                  referrerpolicy="no-referrer"
-                >
-                  <template #error>
-                    <span class="combined-edit-aside-item__img-fallback">-</span>
-                  </template>
-                </el-image>
-                <div v-else class="combined-edit-aside-item__img-placeholder">{{ t('inventory.noImage') }}</div>
-              </div>
-              <div class="combined-edit-aside-item__body">
-                <div class="combined-edit-aside-item__title-row">
-                  <div class="combined-edit-aside-item__title">
-                    {{ t('inventory.mgmtPrefix') }} {{ row.combined_id }} · {{ row.name || '—' }}
-                  </div>
-                  <el-button
-                    class="combined-edit-aside-item__jump"
-                    size="small"
-                    type="primary"
-                    link
-                    @click="openUsedInComboEdit(row)"
-                  >{{ t('inventory.viewCombinedProduct') }}</el-button>
-                </div>
-                <div class="combined-edit-aside-item__meta">
-                  <span>{{ t('inventory.perSet') }} <strong>{{ row.per_combo_quantity }}</strong></span>
-                  <span>{{ t('inventory.combinedSetsLabel') }} <strong>{{ row.combo_quantity }}</strong></span>
-                  <span>{{ t('inventory.combinedReservedLabel') }} <strong>{{ row.reserved_quantity }}</strong></span>
-                </div>
-              </div>
-            </div>
-          </div>
           </div>
         </aside>
       </div>

@@ -541,7 +541,9 @@ async def apply_item_info_to_order(
         return "save_failed"
 
     from ..description_mgmt_ids import sync_outbound_lines_for_order
+    from ..order_photos import ensure_mercari_order_image_ids
 
+    await asyncio.to_thread(ensure_mercari_order_image_ids, o)
     sync_outbound_lines_for_order(item_id, o.description, skip_if_has_lines=True)
     report("done", f"刷新完成（订单号 {item_id}）")
     return None

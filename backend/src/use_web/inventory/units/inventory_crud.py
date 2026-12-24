@@ -213,6 +213,9 @@ def update_inventory(pid: int, data: InventoryUpdate, _claims: dict = Depends(re
         new_paths = [p for p in [cur_front, cur_back] if p]
         _delete_paths_removed(old_paths, new_paths)
         update_data['images_json'] = images_json_from_paths(new_paths)
+    # 组合商品没有所属货架（货在各来源商品的货架上）
+    if old_is_combined:
+        update_data.pop('warehouse_id', None)
     final_warehouse_id = update_data['warehouse_id'] if 'warehouse_id' in update_data else old_warehouse_id
     # 表单实时保存每次都带着 warehouse_id：只在真的换货架时校验，原地保存不受影响
     if 'warehouse_id' in update_data and final_warehouse_id != old_warehouse_id:

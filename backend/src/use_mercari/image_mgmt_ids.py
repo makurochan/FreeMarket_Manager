@@ -28,7 +28,7 @@ import json
 import logging
 import os
 import tempfile
-from typing import Any, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Iterable, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -73,13 +73,15 @@ def _download(url: str) -> Optional[bytes]:
 _SINGLE_TRY_PHOTOS = 3
 
 
-def _decode_one(url: str, *, with_qty: bool = False) -> Tuple[Optional[int], int]:
+def _decode_one(
+    url: str, *, with_qty: bool = False, download: Callable[[str], Optional[bytes]] = _download
+) -> Tuple[Optional[int], int]:
     """→ (库存 id, 件数)。件数只在 ``with_qty`` 且读出 id 时才解，读不到为 1。"""
     from .get_order.description_mgmt_ids import _resolve_inventory_id
     from .mgmt_image_cipher import decode_listing_qty_from_file, decode_mgmt_code_from_file
     from .mgmt_image_code_settings import decode_corners
 
-    data = _download(url)
+    data = download(url)
     if not data:
         return None, 1
     fd, path = tempfile.mkstemp(suffix=".img")
@@ -102,21 +104,23 @@ def _decode_one(url: str, *, with_qty: bool = False) -> Tuple[Optional[int], int
     return (_resolve_inventory_id(raw) if raw is not None else None), qty
 
 
-def decode_photo_mgmt(photo_urls: Iterable[Any], *, bundle: bool) -> Tuple[List[int], int]:
+def decode_photo_mgmt(
+    photo_urls: Iterable[Any], *, bundle: bool, download: Callable[[str], Optional[bytes]] = _download
+) -> Tuple[List[int], int]:
     """逐张解码 → (去重后的库存 id（按图片顺序）, 件数)。阻塞 IO，异步调用方放线程里跑。
 
     まとめ：每张图一件，件数恒 1。单品：首图起最多试 ``_SINGLE_TRY_PHOTOS`` 张，第一张读出 id 的
-    图同时读件数码。"""
+    图同时读件数码。``download`` 供已经下载好图片的调用方直接给内容。"""
     urls = [str(u).strip() for u in (photo_urls or []) if str(u or "").strip()]
     if not bundle:
         for u in urls[:_SINGLE_TRY_PHOTOS]:
-            iid, qty = _decode_one(u, with_qty=True)
+            iid, qty = _decode_one(u, with_qty=True, download=download)
             if iid is not None:
                 return [iid], max(1, int(qty))
         return [], 1
     out: List[int] = []
     for u in urls:
-        iid, _qty = _decode_one(u)
+        iid, _qty = _decode_one(u, download=download)
         if iid is not None and iid not in out:
             out.append(iid)
     return out, 1

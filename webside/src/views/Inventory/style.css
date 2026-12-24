@@ -134,8 +134,7 @@
    配合 align-self:stretch，右侧各栏高度恒等于左侧表单栏，内容超出时在内部滚动。
    弹窗改成 max-height 之后这一条是必须的：否则 20 张图会把弹窗顶到 80vh 满高。 */
 .product-edit-dialog-layout__aside--siblings > .pef-siblings,
-.product-edit-dialog-layout__aside--images > .inventory-images-aside-block,
-.product-edit-dialog-layout__aside--combined > .combined-edit-aside-inner {
+.product-edit-dialog-layout__aside--images > .inventory-images-aside-block {
   position: absolute;
   top: 10px;
   right: 12px;
@@ -170,16 +169,26 @@
   height: 36px;
   font-size: 13px;
 }
-/* 内容区定高：两个标签页内容长短差很多，不锁死的话切一次标签弹窗就跳一次高度。
-   撑不满的（关联商品少）留白，超出的（字段折成一列）在这里滚。 */
-.pef-tabs :deep(.el-tabs__content) {
-  height: clamp(300px, calc(34 * var(--app-vh)), 440px);
-  overflow-y: auto;
-  overflow-x: hidden;
+/* 出品设置跟着内容撑开，不出现滚动条；最小高度取它的常规高度，
+   批次 / 关联商品以此为上限、超出在各自内部滚，切标签时弹窗高度不跳。 */
+.pef-tabs {
+  --pef-pane-height: 450px;
 }
-/* 标签页填满定高，好让出品文案的说明框继续吃掉剩余高度 */
+.pef-tabs :deep(.el-tabs__content) {
+  min-height: var(--pef-pane-height);
+  display: flex;
+  flex-direction: column;
+}
+.pef-batches,
+.pef-linked {
+  max-height: var(--pef-pane-height);
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+/* 标签页填满内容区，好让出品文案的说明框继续吃掉剩余高度 */
 .pef-tabs :deep(.el-tab-pane) {
-  min-height: 100%;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
 }
@@ -374,6 +383,8 @@ a.pef-lcard:hover {
 .pef-batch-add .pef-batch-date.el-date-editor { width: 190px; }
 .pef-batch-add .pef-batch-shelf { width: 200px; }
 .pef-batch-shelf-edit { width: 100%; }
+/* 只用来挂扫码标记，不参与布局 */
+.scanner-capture-wrap { display: contents; }
 .pef-batch-add .pef-batch-qty { width: 100px; }
 .pef-batch-add__remark { flex: 1 1 140px; min-width: 120px; }
 .pef-batch-first {
@@ -401,10 +412,9 @@ a.pef-lcard:hover {
   gap: 10px;
   align-items: stretch;
 }
-/* 734 = 两栏各自还能排下两列字段的下限（(734-10)/2 = 362 = 2×175+12）。
-   容器是 .pef-section--tabs。再窄就并排不划算：出品参数会掉成一列十行，
-   比上下堆叠还高 */
-@container (max-width: 734px) {
+/* 660 = 右栏两列定宽 410 + 间距 10 + 左栏文案至少 240。
+   容器是 .pef-section--tabs。再窄才上下堆叠：堆叠会让整张表单高出近一倍，要滚动才看得全 */
+@container (max-width: 660px) {
   .pef-row2 {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -804,14 +814,6 @@ a.pef-lcard:hover {
 .inventory-images-form-item--no-label :deep(.el-form-item__label) {
   display: none;
 }
-.combined-edit-aside-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: #a4aec1;
-  margin-bottom: 10px;
-  flex: 0 0 auto;
-}
 .combined-edit-aside-sub {
   font-size: 12px;
   color: #94a3b8;
@@ -821,119 +823,115 @@ a.pef-lcard:hover {
 .combined-edit-aside-sub strong {
   color: #c8d8f0;
 }
+/* 「组合组成明细 / 所属组合」标签页：卡片按宽度自动排列，超出在页内滚 */
 .combined-edit-aside-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  align-content: start;
   gap: 10px;
-  /* 滚动区域填满整栏高度，使其与编辑框（左侧表单）一样高 */
   flex: 1 1 auto;
-  min-height: 0;
+  max-height: var(--pef-pane-height);
+  box-sizing: border-box;
   overflow-y: auto;
-  padding-right: 4px;
+  padding-bottom: 12px;
 }
-.combined-edit-aside-item {
+.combo-card {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  gap: 12px;
+  padding: 10px;
+  border-radius: 10px;
   border: 1px solid #263352;
   background: #0b1220;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
-.combined-edit-aside-item__thumb {
-  flex-shrink: 0;
-  width: 48px;
-  height: 48px;
+.combo-card:hover {
+  border-color: #3a4e7a;
+  background: #101a2e;
 }
-.combined-edit-aside-item__img {
-  width: 48px;
-  height: 48px;
-  border-radius: 6px;
-  border: 1px solid #28354a;
+.combo-card__thumb {
+  position: relative;
+  flex: 0 0 auto;
+  width: 92px;
+  height: 92px;
+  border-radius: 8px;
+  background: #131c31;
   overflow: hidden;
-  display: block;
-}
-.combined-edit-aside-item__img :deep(.el-image__inner) {
-  object-fit: cover;
-}
-.combined-edit-aside-item__img-fallback,
-.combined-edit-aside-item__img-placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 48px;
-  height: 48px;
-  border-radius: 6px;
-  border: 1px dashed #3d4d66;
-  background: #0b1220;
-  font-size: 11px;
-  color: #64748b;
-  box-sizing: border-box;
 }
-.combined-edit-aside-item__body {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.combined-edit-aside-item__title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.combined-edit-aside-item__title {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: #e6edf7;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.combined-edit-aside-item__actions {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.combined-edit-aside-item__jump,
-.combined-edit-aside-item__remove {
-  flex: 0 0 auto;
-  padding: 0;
-  height: auto;
-  font-size: 12px;
-  margin-left: 0;
-}
-.combined-edit-aside-item__meta {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #94a3b8;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-}
-.combined-edit-aside-item__meta strong {
-  color: #c8d8f0;
-}
-.combined-edit-aside-item__err {
-  color: #f56c6c;
-}
-.combined-edit-aside-item__thumb-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
-}
-.combined-edit-aside-item__img-mini {
-  width: 32px;
-  height: 32px;
-  border-radius: 4px;
-  border: 1px solid #28354a;
-  overflow: hidden;
-  flex-shrink: 0;
+.combo-card__img {
+  width: 100%;
+  height: 100%;
   cursor: zoom-in;
 }
-.combined-edit-aside-item__img-mini :deep(.el-image__inner) {
-  object-fit: cover;
+.combo-card__noimg {
+  font-size: 11px;
+  color: #64748b;
+}
+.combo-card__count {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #e6edf7;
+  font-size: 10.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.combo-card__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.combo-card__name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #e6edf7;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.combo-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  font-size: 12px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.combo-card__meta strong {
+  color: #e6edf7;
+}
+.combo-card__id {
+  padding: 0 6px;
+  border-radius: 6px;
+  background: #263352;
+  color: #cbd5e1;
+  font-size: 11px;
+  line-height: 17px;
+}
+.combo-card__meta .combo-card__err,
+.combo-card__err strong {
+  color: #f56c6c;
+}
+.combo-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: auto;
+}
+.combo-card__actions .el-button {
+  margin-left: 0;
 }
 .combined-edit-aside-item__pick-grid {
   display: flex;
@@ -1024,8 +1022,7 @@ a.pef-lcard:hover {
   }
   /* 还原绝对定位的内容容器为常规流式布局 */
   .product-edit-dialog-layout__aside--siblings > .pef-siblings,
-  .product-edit-dialog-layout__aside--images > .inventory-images-aside-block,
-  .product-edit-dialog-layout__aside--combined > .combined-edit-aside-inner {
+  .product-edit-dialog-layout__aside--images > .inventory-images-aside-block {
     position: static;
     inset: auto;
   }
@@ -1525,9 +1522,6 @@ a.pef-lcard:hover {
 .inventory-images-form-item--combined :deep(.img-actions) {
   justify-content: center;
 }
-.combined-edit-aside-item {
-  padding: 10px 12px;
-}
 .img-label-row__actions {
   display: flex;
   align-items: center;
@@ -1932,3 +1926,55 @@ a.pef-lcard:hover {
 .gun-shelf-card-no { font-size: 20px; font-weight: 700; color: #e5eaf3; overflow-wrap: anywhere; }
 .gun-shelf-card-none { font-size: 14px; color: #5a6b85; }
 .gun-shelf-card-qty { font-size: 15px; font-weight: 600; color: #409eff; white-space: nowrap; }
+
+/* 矮屏（笔记本）：行高与行距收紧一档，整张表单仍能一屏放下 */
+@media (min-width: 769px) and (max-height: 880px) {
+  .pef-tabs {
+    --pef-pane-height: 380px;
+  }
+  .product-edit-form {
+    --el-component-size-small: 27px;
+  }
+  .product-edit-form :deep(.el-cascader--small) {
+    line-height: 27px;
+  }
+  .product-edit-form :deep(.el-select--small .el-select__wrapper) {
+    min-height: 27px;
+  }
+  .product-edit-form :deep(.el-form-item) {
+    margin-bottom: 4px;
+  }
+  .product-edit-form :deep(.el-form-item__label) {
+    padding-bottom: 1px;
+  }
+  .pef-grid :deep(.el-form-item) {
+    margin-bottom: 3px;
+  }
+  /* 自动出品：标签与开关同排，省出一行标签高度 */
+  .pef-cell--switch {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .pef-cell--switch :deep(.el-form-item__label) {
+    padding-bottom: 0;
+  }
+  .pef-actions {
+    padding-top: 4px;
+  }
+}
+
+/* 窄屏电脑：左侧列表收窄，宽度留给表单 */
+@media (min-width: 769px) and (max-width: 1400px) {
+  .product-edit-dialog-layout__aside--siblings {
+    flex-basis: 170px;
+    width: 170px;
+  }
+}
+
+/* 手机放不下两列 200px，第二列（出品账号等）会被裁掉：改成两列等分 */
+@media (max-width: 768px) {
+  .pef-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

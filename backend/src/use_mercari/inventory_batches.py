@@ -599,7 +599,8 @@ def move_all_batches(inv_id: int, warehouse_id: Optional[int]) -> None:
 def stock_locations_sql() -> str:
     """「货在哪、有几件」的统一来源，供仓位统计/按仓位筛选使用。输出列
     ``inventory_id, warehouse_id, quantity``：已分批商品取各在岸批次（在途的货不在任何仓位上），
-    未分批商品取 inventory 行本身。"""
+    未分批商品取 inventory 行本身。组合商品没有所属货架（实物在各来源商品上，算进来就重复了）；
+    早期建的组合行上可能还留着 warehouse_id，这里一律不算。"""
     return (
         "(SELECT b.[inventory_id] AS inventory_id, b.[warehouse_id] AS warehouse_id, "
         "b.[quantity] AS quantity "
@@ -607,6 +608,6 @@ def stock_locations_sql() -> str:
         "WHERE COALESCE(bi.[is_delete], 0) = 0 AND COALESCE(b.[stage], '') <> 'transit' "
         "UNION ALL "
         "SELECT li.[id], li.[warehouse_id], COALESCE(li.[quantity], 0) FROM [inventory] li "
-        "WHERE COALESCE(li.[is_delete], 0) = 0 "
+        "WHERE COALESCE(li.[is_delete], 0) = 0 AND COALESCE(li.[is_combined], 0) = 0 "
         "AND NOT EXISTS (SELECT 1 FROM [inventory_batches] lb WHERE lb.[inventory_id] = li.[id]))"
     )

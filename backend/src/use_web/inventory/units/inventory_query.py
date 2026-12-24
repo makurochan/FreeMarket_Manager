@@ -196,7 +196,8 @@ def list_inventory(
         else:
             where_parts.append("AND COALESCE(p.quantity, 0) > 0")
     if warehouse_assigned_only:
-        where_parts.append("AND p.warehouse_id IS NOT NULL")
+        # 组合商品本来就没有货架，不算「没分配」
+        where_parts.append("AND (p.warehouse_id IS NOT NULL OR COALESCE(p.is_combined, 0) = 1)")
     if no_image_only:
         where_parts.append(f"AND NOT {_sql_inventory_has_image_condition()}")
     if combined_only:
