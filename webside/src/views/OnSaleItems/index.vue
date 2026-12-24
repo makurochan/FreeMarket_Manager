@@ -14,13 +14,16 @@
             :placeholder="t('onSaleItems.sellerPlaceholder')"
             clearable
             @change="onFilterChange"
+            @visible-change="(open) => open && mercariAccountStore.refreshListingUsage()"
           >
             <el-option
               v-for="s in sellerOptions"
               :key="s.value"
               :label="s.label"
               :value="s.value"
-            />
+            >
+              <SellerAccountOption :seller="s" />
+            </el-option>
           </el-select>
           <el-select
             v-model="filters.platform"

@@ -1144,3 +1144,20 @@
   align-items: flex-start;
   gap: 4px;
 }
+
+/* 平台 / 状态筛选：选项只有几个字，固定窄宽，不参与控件区的余量分配（手机端仍按共用样式两两一行） */
+@media (min-width: 769px) {
+  .search-left-group > .tag-filter {
+    flex: 0 0 150px;
+  }
+}
+/* 下拉项的色块撑满整行，长短文字宽度一致 */
+.tag-filter-option {
+  width: 100%;
+  vertical-align: middle;
+}
+/* 选中态：行内标签按基线对齐会在输入框里偏下，改成块级 */
+.tag-filter-selected {
+  display: flex;
+  width: fit-content;
+}

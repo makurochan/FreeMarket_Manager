@@ -11,27 +11,42 @@
           />
           <el-select
             v-model="filters.platform"
+            class="tag-filter"
             :placeholder="t('orders.platformFilterPlaceholder')"
             clearable
             @change="onFilterChange"
           >
-            <el-option v-for="p in platformFilterOptions" :key="p.value" :label="p.label" :value="p.value" />
+            <template #label="{ label, value }">
+              <el-tag class="tag-filter-selected" size="small" effect="dark" :type="platformTagType({ platform: value })">{{ label }}</el-tag>
+            </template>
+            <el-option v-for="p in platformFilterOptions" :key="p.value" :label="p.label" :value="p.value">
+              <el-tag class="tag-filter-option" size="small" effect="dark" :type="platformTagType({ platform: p.value })">{{ p.label }}</el-tag>
+            </el-option>
+          </el-select>
+          <el-select
+            v-model="filters.status"
+            class="tag-filter"
+            :placeholder="t('orders.statusFilterPlaceholder')"
+            clearable
+            @change="onFilterChange"
+          >
+            <template #label="{ label, value }">
+              <el-tag class="tag-filter-selected" size="small" effect="dark" :type="statusMap[value]?.tag || 'info'">{{ label }}</el-tag>
+            </template>
+            <el-option v-for="item in orderListStatusFilterOptions" :key="item.value" :label="item.label" :value="item.value">
+              <el-tag class="tag-filter-option" size="small" effect="dark" :type="item.tag">{{ item.label }}</el-tag>
+            </el-option>
           </el-select>
           <el-select
             v-model="filters.seller_id"
             :placeholder="t('orders.sellerFilterPlaceholder')"
             clearable
             @change="onFilterChange"
+            @visible-change="(open) => open && mercariAccountStore.refreshListingUsage()"
           >
-            <el-option v-for="s in sellerOptions" :key="s.value" :label="s.label" :value="s.value" />
-          </el-select>
-          <el-select
-            v-model="filters.status"
-            :placeholder="t('orders.statusFilterPlaceholder')"
-            clearable
-            @change="onFilterChange"
-          >
-            <el-option v-for="item in orderListStatusFilterOptions" :key="item.value" :label="item.label" :value="item.value" />
+            <el-option v-for="s in sellerOptions" :key="s.value" :label="s.label" :value="s.value">
+              <SellerAccountOption :seller="s" />
+            </el-option>
           </el-select>
           <el-select
             v-model="filters.owner_user_id"

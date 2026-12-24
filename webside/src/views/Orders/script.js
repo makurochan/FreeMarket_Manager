@@ -24,6 +24,7 @@ import {
   TASK_TYPES,
 } from '@/api/index.js'
 import { submitTask, waitTask } from '@/utils/taskSubmit.js'
+import SellerAccountOption from '@/components/SellerAccountOption.vue'
 import { useMercariAccountStore } from '@/stores/mercariAccount.js'
 import { useAuthStore } from '@/stores/auth.js'
 import { useViewModeStore } from '@/stores/viewMode.js'
@@ -41,6 +42,7 @@ import { decodeMgmtIdCipher } from '@/utils/mgmtIdCipher.js'
 import { mercariImageUrl, mercariImageUrlList } from '@/utils/mercariImage.js'
 
 export default defineComponent({
+  components: { SellerAccountOption },
   setup() {
     const { t } = useI18n()
     const mercariAccountStore = useMercariAccountStore()
@@ -389,12 +391,18 @@ export default defineComponent({
       const m = new Map()
       for (const a of mercariAccountStore.accounts || []) {
         const sid = String(a?.seller_id ?? '').trim()
-        if (sid) m.set(sid, { value: sid, label: `${a.account_name || sid} (${sid})` })
+        if (!sid) continue
+        m.set(sid, {
+          value: sid,
+          label: a.account_name || sid,
+          platform: a.platform,
+          onSaleCount: Number(a.on_sale_count ?? 0),
+        })
       }
       // 账号被删除后历史订单仍在，用当前页订单的 data_user 兜底，避免它们筛不出来
       for (const row of list.value || []) {
         const sid = String(row?.data_user ?? '').trim()
-        if (sid && !m.has(sid)) m.set(sid, { value: sid, label: row.account_name || sid })
+        if (sid && !m.has(sid)) m.set(sid, { value: sid, label: row.account_name || sid, platform: platformOf(row) })
       }
       return [...m.values()]
     })
@@ -437,6 +445,7 @@ export default defineComponent({
       LIST_FILTER_STATUS_KEYS.filter((k) => statusMap.value[k]).map((value) => ({
         value,
         label: statusMap.value[value].label,
+        tag: statusMap.value[value].tag,
       }))
     )
 
@@ -2194,7 +2203,7 @@ export default defineComponent({
     onMounted(async () => {
       updateViewportState()
       window.addEventListener('resize', updateViewportState)
-      mercariAccountStore.ensureLoaded()
+      mercariAccountStore.refreshListingUsage()
       try {
         const users = await authApi.listUserOptions()
         ownerUsers.value = Array.isArray(users) ? users : []

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { shopAccountApi } from '@/api'
+import { shopAccountApi, configApi } from '@/api'
 
 const STORAGE_KEY = 'mercari.selected_account_id'
 
@@ -27,6 +27,8 @@ export const useMercariAccountStore = defineStore('mercariAccount', () => {
   const accounts = ref([])
   const loading = ref(false)
   const loaded = ref(false)
+  /** 煤炉单账号同时在售上限（系统配置，默认 150） */
+  const mercariListingLimit = ref(150)
 
   const activeAccounts = computed(() =>
     accounts.value.filter((a) => a.status === 'active')
@@ -68,6 +70,16 @@ export const useMercariAccountStore = defineStore('mercariAccount', () => {
     return accounts.value
   }
 
+  /** 重取各账号在售数与煤炉上限（出售账号筛选下拉展开时用）；失败保留上次结果 */
+  async function refreshListingUsage() {
+    await Promise.allSettled([
+      ensureLoaded({ force: true }),
+      configApi.getListingDefaults().then((d) => {
+        mercariListingLimit.value = Number(d?.mercari_listing_limit) || 150
+      }),
+    ])
+  }
+
   // 跨标签同步：当其它标签写入 localStorage 时，更新本标签 selectedId
   if (typeof window !== 'undefined') {
     window.addEventListener('storage', (e) => {
@@ -90,5 +102,7 @@ export const useMercariAccountStore = defineStore('mercariAccount', () => {
     selectedAccountName,
     setSelected,
     ensureLoaded,
+    mercariListingLimit,
+    refreshListingUsage,
   }
 })

@@ -8,6 +8,7 @@ import { onSaleItemApi, shopAccountApi, inventoryApi, authApi, configApi, TASK_T
 import { submitTask, submitTasks, waitTask } from '@/utils/taskSubmit.js'
 import { parseMgmtIdsFromDescription, isCipherMgmtLine } from '@/utils/mgmtIdCipher.js'
 import { mercariImageUrlList } from '@/utils/mercariImage.js'
+import SellerAccountOption from '@/components/SellerAccountOption.vue'
 import { useMercariAccountStore } from '@/stores/mercariAccount.js'
 import { useAuthStore } from '@/stores/auth.js'
 import { useSyncLockStore } from '@/stores/syncLock.js'
@@ -18,6 +19,7 @@ import { useReviseRelink } from './useReviseRelink.js'
 import { useReverseInbound } from './useReverseInbound.js'
 
 export default defineComponent({
+  components: { SellerAccountOption },
   setup() {
     const { t } = useI18n()
     const mercariAccountStore = useMercariAccountStore()
@@ -313,7 +315,22 @@ export default defineComponent({
       { value: '46', label: '鹿児島県' }, { value: '47', label: '沖縄県' }, { value: '99', label: '未定' },
     ]
 
-    const sellerFromAccounts = ref([])
+    /** 启用中且有卖家 ID 的账号（在售数随 store 刷新） */
+    const sellerFromAccounts = computed(() =>
+      mercariAccountStore.activeAccounts
+        .filter((a) => String(a.seller_id || '').trim())
+        .map((a) => {
+          const sid = String(a.seller_id).trim()
+          return {
+            id: a.id,
+            seller_id: sid,
+            value: sid,
+            label: a.account_name || sid,
+            platform: a.platform,
+            onSaleCount: Number(a.on_sale_count ?? 0),
+          }
+        })
+    )
 
     /** 上架超过库存预警：绑定库存的「在售 + 待出 > 库存(总持有)」时标红。
      *  新计数模型下「库存为 0 但在售」属正常；真正异常是出品+售出超过物理库存（可上架本应为负）。
@@ -384,7 +401,7 @@ export default defineComponent({
         const sid = row.seller_id
         if (sid != null && String(sid).trim()) {
           const k = String(sid).trim()
-          if (!m.has(k)) m.set(k, { value: k, label: `${t('onSaleItems.seller')} ${k}` })
+          if (!m.has(k)) m.set(k, { value: k, label: k, platform: row.platform })
         }
       }
       return Array.from(m.values())
@@ -1359,26 +1376,9 @@ export default defineComponent({
       }
     }
 
-    async function loadSellerAccounts() {
-      try {
-        const res = await shopAccountApi.list({ page: 1, page_size: 200 })
-        sellerFromAccounts.value = (res.items || [])
-          .filter((a) => a.status === 'active' && (a.seller_id || '').toString().trim())
-          .map((a) => ({
-            id: a.id,
-            seller_id: String(a.seller_id).trim(),
-            value: String(a.seller_id).trim(),
-            label: `${a.account_name} (${a.seller_id})`,
-          }))
-      } catch {
-        sellerFromAccounts.value = []
-      }
-    }
-
     onMounted(async () => {
-      mercariAccountStore.ensureLoaded()
+      mercariAccountStore.refreshListingUsage()
       syncLockStore.subscribe()
-      loadSellerAccounts()
       authApi.listUserOptions()
         .then((users) => { ownerUsers.value = Array.isArray(users) ? users : [] })
         .catch(() => { ownerUsers.value = [] })
@@ -1509,7 +1509,6 @@ export default defineComponent({
       fetchItemDetailForItemId,
       fetchItemDetail,
       runSync,
-      loadSellerAccounts,
       thumbUrl,
       detailGalleryImages,
       detailGalleryPreviewList,
