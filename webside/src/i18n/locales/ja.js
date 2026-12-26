@@ -99,6 +99,8 @@ export default {
       dashboard: "システム概要",
       regionAnalysis: "地域分析",
       gameAnalysis: "ゲーム別分析",
+      auctionBids: "オークション入札履歴",
+      userReviews: "評価検索",
       inventory: "在庫管理",
       orders: "注文管理",
       onSaleItems: "出品中",

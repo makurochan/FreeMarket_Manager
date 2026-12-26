@@ -137,6 +137,7 @@ export default defineComponent({
       remark: '',
       auto_fetch_relist: 0,
       profile_hide: 0,
+      customer_rating: 0,
       pause_start_time: null,
       pause_end_time: null,
       // 每项独立间隔表单态；默认全部关闭（sel=''）
@@ -589,6 +590,7 @@ export default defineComponent({
         remark: row.remark || '',
         auto_fetch_relist: row.auto_fetch_relist === 1 ? 1 : 0,
         profile_hide: row.profile_hide === 1 ? 1 : 0,
+        customer_rating: row.customer_rating === 1 ? 1 : 0,
         pause_start_time: row.pause_start_time || null,
         pause_end_time: row.pause_end_time || null,
         // 回显各同步项的独立间隔
@@ -624,8 +626,9 @@ export default defineComponent({
         status: form.value.status,
         remark: form.value.remark || null,
         auto_fetch_relist: form.value.auto_fetch_relist === 1 ? 1 : 0,
-        // 确认后隐藏商品只有煤炉有；后端对雅虎账号一律按关闭处理
+        // 确认后隐藏商品 / 客户好差评补全只有煤炉有；后端对雅虎账号一律按关闭处理
         profile_hide: form.value.platform === 'yahoo' ? 0 : (form.value.profile_hide === 1 ? 1 : 0),
+        customer_rating: form.value.platform === 'yahoo' ? 0 : (form.value.customer_rating === 1 ? 1 : 0),
         // '' 表示清空；null 在后端是「这次不改」
         pause_start_time: String(form.value.pause_start_time || '').trim(),
         pause_end_time: String(form.value.pause_end_time || '').trim(),
@@ -730,7 +733,7 @@ export default defineComponent({
       }
     })
 
-    // 一键暂停同步：全部账号的自动数据获取项与「确认后隐藏商品」一并关闭（自动上架不动）
+    // 一键暂停同步：全部账号的自动数据获取项、「确认后隐藏商品」与「客户好差评补全」一并关闭（自动上架不动）
     const pausingAll = ref(false)
 
     async function pauseAllAutoFetch() {

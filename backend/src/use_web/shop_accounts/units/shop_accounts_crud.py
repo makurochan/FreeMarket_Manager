@@ -139,6 +139,8 @@ async def create_shop_account(
         is_open=is_open,
         fetch_interval=None,
         auto_fetch_relist=rl,
+        # 雅虎的买家 ID 是打码的，查不了
+        customer_rating=1 if platform == "mercari" and _normalize_is_open(data.customer_rating) else 0,
         pause_start_time=pause_s,
         pause_end_time=pause_e,
     )
@@ -232,6 +234,10 @@ def update_shop_account(aid: int, data: MercariAccountUpdate):
     if data.auto_fetch_relist is not None:
         item.auto_fetch_relist = 1 if _normalize_is_open(data.auto_fetch_relist) else 0
 
+    # 客户好差评补全：只有煤炉能查，改成雅虎即关闭
+    if data.customer_rating is not None or eff_platform != "mercari":
+        item.customer_rating = 1 if eff_platform == "mercari" and _normalize_is_open(data.customer_rating) else 0
+
     # 确认后隐藏商品：只有煤炉有这个按钮，改成雅虎即关闭
     hide_on = False
     if data.profile_hide is not None or eff_platform != "mercari":
@@ -271,7 +277,8 @@ def _kick_profile_hide() -> None:
 
 def pause_all_auto_fetch():
     """一键暂停同步：关闭全部账号的所有自动数据获取项（间隔清空 = 关闭，同单账号在弹框里关掉），
-    以及「确认后隐藏商品」开关（含历史待处理标记；正在跑的那批会在下一件之前停下）。
+    以及「确认后隐藏商品」开关（含历史待处理标记；正在跑的那批会在下一件之前停下）与
+    「客户好差评补全」开关（已排进队列的那条执行时会跳过）。
 
     自动上架（售出即补挂）不是数据获取，不动；暂停时间段也保留。
     """
@@ -280,9 +287,11 @@ def pause_all_auto_fetch():
         if not any(
             (getattr(item, f"auto_fetch_{k}_interval", None) or "").strip()
             for k in AUTO_FETCH_TASK_KEYS
-        ) and not getattr(item, "is_open", 0) and getattr(item, "profile_hide_since", None) is None:
+        ) and not getattr(item, "is_open", 0) and getattr(item, "profile_hide_since", None) is None \
+                and not getattr(item, "customer_rating", 0):
             continue
         apply_profile_hide_switch(item, False)
+        item.customer_rating = 0
         for k in AUTO_FETCH_TASK_KEYS:
             setattr(item, f"auto_fetch_{k}_interval", None)
             setattr(item, f"auto_fetch_{k}", 0)

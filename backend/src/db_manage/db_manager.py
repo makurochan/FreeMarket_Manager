@@ -30,6 +30,7 @@ from .models import (
     OrderOutboundLineModel,
     DeliveryDestinationModel,
     DeliveryOfficeModel,
+    CustomerRatingModel,
     ShopAccountModel,
     YahooAppTokenModel,
     ShopAccountReturnAddressModel,
@@ -776,6 +777,7 @@ class DBManager:
             OrderOutboundLineModel,  # 订单解析出的待出库明细（依赖 orders / inventory 逻辑）
             DeliveryDestinationModel,  # 运单号 → 派送局 / 市区町村 + 完整配送履历（系统概览热点地图）
             DeliveryOfficeModel,  # 派送局字典：局代码 → 名称 / 住所 / 市区町村
+            CustomerRatingModel,  # 煤炉客户的好差评数（缓存，后台定期刷新）
             OrderNoteModel,  # 订单备注（待办页/订单页共用，按订单号独立存放）
             ShopAccountModel,  # 店铺账号（煤炉 / 雅虎）
             YahooAppTokenModel,  # 雅虎 App API 令牌（依赖 shop_accounts，仅顺序习惯）

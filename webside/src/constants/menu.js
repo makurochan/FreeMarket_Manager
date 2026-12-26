@@ -31,6 +31,8 @@ export const MENU_ITEMS = [
       { path: '/system/settlement', titleKey: 'layout.menu.settlement', icon: 'Coin', group: 'layout.menuGroup.sales' },
       { path: '/system/region-analysis', titleKey: 'layout.menu.regionAnalysis', icon: 'MapLocation', group: 'layout.menuGroup.sales' },
       { path: '/system/game-analysis', titleKey: 'layout.menu.gameAnalysis', icon: 'DataAnalysis', group: 'layout.menuGroup.sales' },
+      { path: '/system/auction-bids', titleKey: 'layout.menu.auctionBids', icon: 'Trophy', group: 'layout.menuGroup.sales' },
+      { path: '/system/user-reviews', titleKey: 'layout.menu.userReviews', icon: 'Star', group: 'layout.menuGroup.sales' },
       { path: '/system/transactions', titleKey: 'layout.menu.transactions', icon: 'List', group: 'layout.menuGroup.sales' },
 
       // 仓储与包材：货放哪儿、用掉了哪些包材

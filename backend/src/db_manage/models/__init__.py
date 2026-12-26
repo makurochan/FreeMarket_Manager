@@ -39,6 +39,7 @@ from .orders.order_note import OrderNoteModel
 from .orders.order_outbound_line import OrderOutboundLineModel
 from .orders.delivery_destination import DeliveryDestinationModel
 from .orders.delivery_office import DeliveryOfficeModel
+from .orders.customer_rating import CustomerRatingModel
 from .on_sale_items.on_sale_item import OnSaleItemModel
 from .purchases.purchase_item import PurchaseItemModel
 from .purchases.proxy_user import ProxyUserModel
@@ -81,6 +82,7 @@ __all__ = [
     'OrderOutboundLineModel',
     'DeliveryDestinationModel',
     'DeliveryOfficeModel',
+    'CustomerRatingModel',
     'ProductTypeCategoryMappingModel',
     'YahooCategoryMappingModel',
     'ConfigEntryModel',

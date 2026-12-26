@@ -6,5 +6,6 @@ from .order_note import OrderNoteModel
 from .order_outbound_line import OrderOutboundLineModel
 from .delivery_destination import DeliveryDestinationModel
 from .delivery_office import DeliveryOfficeModel
+from .customer_rating import CustomerRatingModel
 
-__all__ = ["OrderModel", "OrderNoteModel", "OrderOutboundLineModel", "DeliveryDestinationModel", "DeliveryOfficeModel"]
+__all__ = ["OrderModel", "OrderNoteModel", "OrderOutboundLineModel", "DeliveryDestinationModel", "DeliveryOfficeModel", "CustomerRatingModel"]

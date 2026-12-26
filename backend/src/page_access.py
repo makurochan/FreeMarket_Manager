@@ -50,6 +50,8 @@ PAGE_KEYS = frozenset({
     "system/settlement",
     "system/region-analysis",
     "system/game-analysis",
+    "system/auction-bids",
+    "system/user-reviews",
     "system/transactions",
     "system/warehouses",
     "system/inbound-shipments",

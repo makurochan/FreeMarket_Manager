@@ -142,6 +142,11 @@ async def _on_startup() -> None:
 
         asyncio.create_task(delivery_geo_loop())
 
+    # ⑥.0 煤炉客户的好差评数（开关在店铺账号上，没有账号开启时循环空转）
+    from .use_mercari.customer_ratings import customer_ratings_loop
+
+    asyncio.create_task(customer_ratings_loop())
+
     # ⑥.1 地图边界种子导入（内容没变则跳过；放线程里不挡启动，接口读不到时会当场补）
     async def _seed_geo() -> None:
         from .delivery_tracking.geo_store import seed_all

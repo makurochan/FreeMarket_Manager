@@ -7,7 +7,7 @@
           type="warning"
           plain
           :loading="pausingAll"
-          :disabled="!list.some(anyTaskEnabled)"
+          :disabled="!list.some((row) => anyTaskEnabled(row) || row.profile_hide || row.customer_rating)"
           @click="pauseAllAutoFetch"
         >{{ t('mercariAccounts.pauseAllSync') }}</el-button>
       </div>
@@ -228,6 +228,10 @@
             </el-form-item>
             <el-form-item :label="t('mercariAccounts.taskRelist')">
               <el-switch v-model="form.auto_fetch_relist" :active-value="1" :inactive-value="0" />
+            </el-form-item>
+            <!-- 客户好差评补全（仅煤炉）：「一键暂停同步」会把它一并关掉 -->
+            <el-form-item v-if="form.platform !== 'yahoo'" :label="t('mercariAccounts.customerRating')">
+              <el-switch v-model="form.customer_rating" :active-value="1" :inactive-value="0" />
             </el-form-item>
             <!-- 确认后隐藏商品（仅煤炉）：订单完成满 24 小时后设为「プロフィールから非表示」；
                  开关只管开启之后到期的订单，历史订单用按钮补上。「一键暂停同步」会把它一并关掉 -->

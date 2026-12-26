@@ -390,6 +390,20 @@ Key tables in `backend/src/db_manage/models/`:
 - **游戏类型分析**（`/#/system/game-analysis`，`use_web/game_analysis/`，`views/GameAnalysis/`，无自有表）：「游戏」= 库存的游戏分类
   （`inventory.category_id` → `categories`，0 = 未分类）。范围是未取消订单、按 `purchase_time`，金额取明细的 `ratio_price`，没分摊到明细的
   余额归「未分类」，所以各游戏之和 == 系统概览的成交额（与只看 `done` 的地区分析口径不同）。
+- **拍卖出价历史**（其他功能 → 出售，`/#/system/auction-bids`，`use_web/auction_bids/`，`use_mercari/auction_bids.py`，无自有表）：输入商品 ID / 链接，
+  实时读煤炉公开接口 `/v2/auctionsBff/{auction_id}/bidDetails`（每页最多 100 条）。昵称是打码的，但 `bidderId` 是明文，主页 = `/user/profile/{bidderId}`，
+  完整昵称与评价数取自 `/users/get_profile`。拍卖 ID 由 `items/get` 查出；商品已删（403）时退回本地 `on_sale_items.auction_info_json` 里的 `id`。
+  请求走 `use_mercari/public_api.py`：匿名、自生成 DPoP 密钥、不开浏览器——**只限未登录也能看到的数据**，要登录态的仍走浏览器 + MITM。只有煤炉，没有ヤフオク。
+- **好差评查询**（其他功能 → 出售，`/#/system/user-reviews`，`use_web/user_reviews/`，`use_mercari/user_reviews.py`）：输入煤炉用户 ID / 主页链接，
+  实时读公开接口 `/reviews/history`（同走 `public_api.py`）。网页的評価一覧只取最近 100 条再分好 / 差评，所以老差评网页上看不到；这里按 `fame=bad` / `good` 单独查，
+  翻页传 `max_pager_id` = 本页最后一条的 `pager_id`。`subject` 是**被评价者**在那笔交易里的身份。`created` 只精确到月（日本时间）。
+- **customer_ratings**: 我的客户的好差评数（同一页的客户列表，可按差评筛选 / 排序）。客户 = 煤炉订单的买家，ID 就是 `orders.customer_name`
+  （雅虎的是打码的，不做）。**补全频率是用户定的硬要求：每 3~5 分钟（随机）只读一个客户**，新客户 / 历史 / 7 天刷新都算在内——
+  `use_mercari/customer_ratings.py` 的后台循环按 `MAX(fetched_at)`（失败也写，重启不清零）算间隔，到点排一条
+  `system.customer_rating`（公开查询通道，一条一个客户，没读过的优先、最近购买的在前）。别改成批量，也别在列表接口里顺手抓。
+  开关按店铺账号（`shop_accounts.customer_rating`，默认关，账号弹窗「客户好差评补全」，仅煤炉），只补开启账号的买家；「一键暂停同步」一起关，
+  已排队的那条执行时发现已关就跳过；账号的暂停时间段同样生效。多个账号开启共用同一个间隔。
+  排下一条时删掉已成功的旧任务行，免得刷满任务页。
 - **transactions**: In/out stock movements with warehouse tracking
 - **cost_records**: 包材目录（页面 `/#/system/cost-records` 只维护 图 / 名称 / 单价 / 关联发货尺寸 `ship_sizes`）。
   **数量按无限计算**：`quantity` 列保留但不再扣减、不再校验，`_deduct_packaging_stock` / `_restore_packaging_stock`
@@ -1411,7 +1425,8 @@ bulk-confirm-ship / shipping-QR /
 confirm-cancellation / return-address / send-message / send-reaction / change-shipping (已打包「更改发送」：煤炉作废发货码后按新尺寸·发货地重新出码；雅虎发码后只能换発送場所，换完读回该场所的码并记 `shipped_location`); the account
 card's 同步数据 (`account.sync_data`); 一键修改发货时效 (`system.shipping_duration`, see below); and
 确认后隐藏商品 (`system.profile_hide`, see below; switched per shop account); and 派送数据收集
-(`system.delivery_geo`, auto-enqueued, see delivery_destinations).
+(`system.delivery_geo`, auto-enqueued, see delivery_destinations); and 客户好差评补全
+(`system.customer_rating`, auto-enqueued, see customer_ratings).
 **Batch revise is not a separate type** — the frontend
 submits N `on_sale.revise` tasks, so closing the page no longer aborts halfway.
 
@@ -1526,7 +1541,7 @@ the message instead of `404: …`.
   - Listing's follow-up on-sale sync checks "other listings still active" **in its own lane only**:
     checked globally, the last listings of both lanes finishing together would each see the other
     and neither would enqueue the sync.
-  - Non-browser lanes: `delivery` (`system.delivery_geo`, plain `requests`) and `local`
+  - Non-browser lanes: `delivery` (label 公开查询: `system.delivery_geo` / `system.customer_rating`, plain `requests`) and `local`
     (`system.barcode_history`, CPU in `to_thread`), set via `TaskSpec.lane`. A new task type defaults to
     the platform lane — a wrong independent lane means cross-read captures, a wrong browser lane is
     merely slower. Handlers must not block the event loop (all lanes share it): on-sale list writes, relinking and image prep

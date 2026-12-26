@@ -56,6 +56,7 @@ SYSTEM_SHIPPING_DURATION = "system.shipping_duration"
 SYSTEM_BARCODE_HISTORY = "system.barcode_history"
 SYSTEM_PROFILE_HIDE = "system.profile_hide"
 SYSTEM_DELIVERY_GEO = "system.delivery_geo"
+SYSTEM_CUSTOMER_RATING = "system.customer_rating"
 
 # ──────────────── 执行通道 ──────────────── #
 #
@@ -74,7 +75,7 @@ SYSTEM_DELIVERY_GEO = "system.delivery_geo"
 
 LANE_MERCARI = "mercari"
 LANE_YAHOO = "yahoo"
-#: 直连承运公司公开查询页（纯 requests），与浏览器无关
+#: 直连公开查询页 / 公开接口（承运公司履历、煤炉用户主页；纯 requests），与浏览器无关
 LANE_DELIVERY = "delivery"
 #: 本地 CPU 活（图片解码识别），不联网
 LANE_LOCAL = "local"
@@ -82,7 +83,7 @@ LANES = (LANE_MERCARI, LANE_YAHOO, LANE_DELIVERY, LANE_LOCAL)
 LANE_LABELS = {
     LANE_MERCARI: "煤炉",
     LANE_YAHOO: "雅虎",
-    LANE_DELIVERY: "派送查询",
+    LANE_DELIVERY: "公开查询",
     LANE_LOCAL: "本地计算",
 }
 #: 平台 → 浏览器通道
@@ -451,6 +452,14 @@ _SPECS: Dict[str, TaskSpec] = {
         title=lambda p: "派送数据收集：查询已完成订单的配送履历与派送局（热点地图）",
         lane=LANE_DELIVERY,
     ),
+    SYSTEM_CUSTOMER_RATING: TaskSpec(
+        task_type=SYSTEM_CUSTOMER_RATING,
+        label_zh="客户好差评补全",
+        # 每条只查一个客户，同时只排一条：频率由后台循环控制，不能靠多排几条绕过
+        dedup_key=lambda p: SYSTEM_CUSTOMER_RATING,
+        title=lambda p: f"客户好差评补全：{p.get('user_id')}",
+        lane=LANE_DELIVERY,
+    ),
 }
 
 
@@ -553,6 +562,9 @@ def resolve_handler(task_type: str) -> Callable:
     if tt == SYSTEM_DELIVERY_GEO:
         from .handlers.delivery_geo import handle_delivery_geo
         return handle_delivery_geo
+    if tt == SYSTEM_CUSTOMER_RATING:
+        from .handlers.customer_rating import handle_customer_rating
+        return handle_customer_rating
     if tt == TODOS_CONFIRM_SHIP:
         from .handlers import todos_actions as _todos_actions
         return _todos_actions.handle_confirm_ship

@@ -38,6 +38,8 @@ from .purchases.API import router as purchases_router
 from .orders.API import router as orders_router
 from .region_analysis.API import router as region_analysis_router
 from .game_analysis.API import router as game_analysis_router
+from .auction_bids.API import router as auction_bids_router
+from .user_reviews.API import router as user_reviews_router
 from .inventory.API import router as inventory_router
 from .inventory.API import public_router as inventory_public_router
 from .inventory.API import series_router as inventory_series_router
@@ -110,6 +112,16 @@ router.include_router(
 router.include_router(
     game_analysis_router, prefix="/game-analysis", tags=["game-analysis"],
     dependencies=_page("system/game-analysis"),
+)
+# 拍卖出价历史：谁出的价、出价人的评价与主页
+router.include_router(
+    auction_bids_router, prefix="/auction-bids", tags=["auction-bids"],
+    dependencies=_page("system/auction-bids"),
+)
+# 好差评查询：按用户 ID 查其收到的差评 / 好评
+router.include_router(
+    user_reviews_router, prefix="/user-reviews", tags=["user-reviews"],
+    dependencies=_page("system/user-reviews"),
 )
 # 系统管理（含二级页面；各二级页面的页面权限在 system/API.py 里逐组挂）
 router.include_router(system_router, prefix="/system", tags=["system"], dependencies=_AUTH)

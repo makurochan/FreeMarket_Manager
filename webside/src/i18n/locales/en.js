@@ -99,6 +99,8 @@ export default {
       dashboard: "System Overview",
       regionAnalysis: "Region Analysis",
       gameAnalysis: "Game Analysis",
+      auctionBids: "Auction Bids",
+      userReviews: "User Reviews",
       inventory: "Inventory",
       orders: "Orders",
       onSaleItems: "On Sale",

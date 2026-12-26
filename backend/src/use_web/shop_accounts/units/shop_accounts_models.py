@@ -104,6 +104,8 @@ class MercariAccountCreate(PydanticModel):
     auto_fetch_relist: int = 0
     # 确认后隐藏商品（仅煤炉）：1 = 开启
     profile_hide: int = 0
+    # 客户好差评补全（仅煤炉）：1 = 开启
+    customer_rating: int = 0
     pause_start_time: Optional[str] = None
     pause_end_time: Optional[str] = None
 
@@ -132,6 +134,7 @@ class MercariAccountUpdate(PydanticModel):
     auto_fetch_notifications_interval: Optional[str] = None
     auto_fetch_relist: Optional[int] = None
     profile_hide: Optional[int] = None
+    customer_rating: Optional[int] = None
     pause_start_time: Optional[str] = None
     pause_end_time: Optional[str] = None
 
