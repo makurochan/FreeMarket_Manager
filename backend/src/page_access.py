@@ -115,6 +115,7 @@ PAGE_FEATURES = {
         "return_address",    # 退货填写返品先住所（返品くん）
         "message",           # 交易留言 / 表情回应
         "price_offer",       # 降价请求 同意 / 拒绝
+        "bundle",            # 合并购买 同意 / 拒绝
     ),
     "notifications": (
         "sync",              # 同步通知
@@ -249,7 +250,7 @@ TASK_FEATURES = {
     "todos.buyer_receipt": ("todos:buyer_receipt",),
     "notifications.sync": ("notifications:sync",),
     "notifications.price_offer": ("notifications:price_offer", "todos:price_offer"),
-    "notifications.bundle": ("notifications:bundle",),
+    "notifications.bundle": ("notifications:bundle", "todos:bundle"),
     "notifications.comment_post": ("notifications:comment",),
     "notifications.comment_delete": ("notifications:comment",),
     "orders.send_message": ("orders:message",),

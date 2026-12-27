@@ -317,9 +317,9 @@ router.add_api_route(
 router.add_api_route("/yahoo/bulk/{bulk_request_id}", _ya.yahoo_bulk_detail_endpoint, methods=["GET"])
 router.add_api_route(
     "/yahoo/bulk/{bulk_request_id}/deny", _ya.yahoo_bulk_deny_endpoint,
-    methods=["POST"], dependencies=_f("notifications:bundle"),
+    methods=["POST"], dependencies=_f("notifications:bundle", "todos:bundle"),
 )
 router.add_api_route(
     "/yahoo/bulk/{bulk_request_id}/accept", _ya.yahoo_bulk_accept_endpoint,
-    methods=["POST"], dependencies=_f("notifications:bundle"),
+    methods=["POST"], dependencies=_f("notifications:bundle", "todos:bundle"),
 )

@@ -355,6 +355,9 @@ Key tables in `backend/src/db_manage/models/`:
   处理到 `pending_count=0` 即算完成。雅虎的价格相談不缓存逐条状态，App API 回读无 PENDING 时补 `pending_count=0`。
   煤炉通知同步写库后，对 24 小时内有请求、本地 `synced_at` 早于最新那条通知的商品顺带抓详情
   （`desired_price/desired_price_precache.py`，同一串行队列，每轮上限 10），处理弹窗打开时直接读缓存。
+  待办页「合并购买」chip 同理读时归并（`todos_bundle_requests.py`，一个请求一行，煤炉 + 雅虎）：满 24 小时或
+  `bundle_purchase_requests.state` 为终态即算完成，雅虎的终态由 `yahoo_actions._settle_bulk` 写。两者只来自通知流，
+  所以待办页「同步」（`sync_todos_core`）每个账号同步完待办会顺带同步一次通知；自动获取循环仍按各自间隔分开跑。
 - **order_outbound_lines**: Line items for outbound shipments
 - **delivery_destinations / delivery_offices / geo_boundaries**: 系统概览「购入热点地图」。
   `delivery_tracking/destinations.py` 对 `orders.status='done'` 且有运单号的订单逐件查邮局 / 黑猫公开履历，**执行走任务队列**

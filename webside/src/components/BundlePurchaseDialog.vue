@@ -148,7 +148,7 @@
       <div class="dialog-footer">
         <el-button @click="onVisibleChange(false)">{{ t('common.close') }}</el-button>
         <el-button
-          v-if="bundle && $can('notifications:bundle')"
+          v-if="bundle && ($can('notifications:bundle') || $can('todos:bundle'))"
           type="danger"
           :loading="rejecting"
           :disabled="accepting || isDecided"
@@ -157,7 +157,7 @@
           {{ t('dialogs.bundlePurchase.rejectRequest') }}
         </el-button>
         <el-button
-          v-if="bundle && $can('notifications:bundle')"
+          v-if="bundle && ($can('notifications:bundle') || $can('todos:bundle'))"
           type="success"
           :loading="accepting"
           :disabled="rejecting || isDecided || !formComplete"

@@ -2,7 +2,7 @@
 """待办列表同步 + 交易详情预缓存 + 新待发货联动同步在售/订单"""
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from fastapi import HTTPException
 from .....use_mercari.get_to_du_list.todolist_sync import resolve_enabled_account_ids, sync_todos_with_details
 from .....use_mercari.sync.sync_progress import clear_sync_progress
@@ -64,6 +64,39 @@ def resolve_sync_todo_account_ids() -> list:
     return resolve_enabled_account_ids()
 
 
+async def _sync_todos_and_notices(account_id: int, progress_job_id: Optional[str]) -> Dict[str, Any]:
+    """单个账号：待办 → 通知。降价请求 / 合并购买只来自通知流，不拉通知待办页就看不到新的。
+
+    通知失败只记录，不影响已完成的待办同步。
+    """
+    # 雅虎账号走雅虎的待办接口（/api/v1/notices/todo），写库仍是同一张 todo_items
+    if _account_platform_for_todos(account_id) == "yahoo":
+        from .....use_yahoo.notifications import sync_yahoo_notifications
+        from .....use_yahoo.todos import sync_yahoo_todos_with_details
+
+        stats = await sync_yahoo_todos_with_details(
+            account_id=account_id, progress_job_id=progress_job_id
+        )
+        sync_notices = lambda: sync_yahoo_notifications(account_id=account_id)
+    else:
+        from .....use_mercari.get_notifications.notification.notification_sync import (
+            sync_notifications_from_mercari,
+        )
+
+        stats = await sync_todos_with_details(
+            account_id=account_id, progress_job_id=progress_job_id
+        )
+        sync_notices = lambda: sync_notifications_from_mercari(
+            account_id=account_id, progress_job_id=progress_job_id
+        )
+    try:
+        stats["notifications"] = await sync_notices()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[todolist] 账号#%s 顺带同步通知失败：%s", account_id, exc)
+        stats["notifications_error"] = str(exc)[:200]
+    return stats
+
+
 async def sync_todos_core(
     *,
     account_ids: list,
@@ -86,22 +119,9 @@ async def sync_todos_core(
     # 整账号作为一个队列任务（suppress_idle_close=True：列表/详情/联动复用同一浏览器会话）。
     for aid in account_ids:
         try:
-            # 雅虎账号走雅虎的待办接口（/api/v1/notices/todo），写库仍是同一张 todo_items
-            if _account_platform_for_todos(aid) == "yahoo":
-                from .....use_yahoo.todos import sync_yahoo_todos_with_details
-
-                runner = lambda aid=aid: sync_yahoo_todos_with_details(
-                    account_id=aid,
-                    progress_job_id=jid,
-                )
-            else:
-                runner = lambda aid=aid: sync_todos_with_details(
-                    account_id=aid,
-                    progress_job_id=jid,
-                )
             stats = await run_mercari_serial_async(
                 queue_key_for_mercari_account(aid),
-                runner,
+                lambda aid=aid: _sync_todos_and_notices(aid, jid),
                 suppress_idle_close=True,
             )
         except Exception as exc:  # noqa: BLE001 单个账号失败不影响其余账号

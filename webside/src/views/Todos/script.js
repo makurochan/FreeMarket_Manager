@@ -5,13 +5,14 @@ import { useLatest } from '@/composables/useLatest.js'
 import { ElMessage } from '@/utils/notify'
 import { ArrowLeft, ArrowRight, Loading, Minus, Printer, Setting } from '@element-plus/icons-vue'
 import { todosApi, costRecordApi, costExpenseApi, orderApi, shopAccountApi, TASK_TYPES, newClientToken } from '@/api'
-import { submitTask } from '@/utils/taskSubmit.js'
+import { submitTask, waitTask } from '@/utils/taskSubmit.js'
 import { useMercariAccountStore } from '@/stores/mercariAccount.js'
 import { useViewModeStore } from '@/stores/viewMode.js'
 import { useAuthStore } from '@/stores/auth.js'
 import { useCardWindow } from '@/composables/useCardWindow.js'
 import { useBarcodeScanner } from '@/composables/useBarcodeScanner.js'
 import { useSyncOverlay } from '@/composables/useSyncOverlay'
+import BundlePurchaseDialog from '@/components/BundlePurchaseDialog.vue'
 import DesiredPriceDialog from '@/components/DesiredPriceDialog.vue'
 import YahooRequestDialog from '@/views/Notifications/YahooRequestDialog.vue'
 import { mercariImageUrl, mercariImageUrlList } from '@/utils/mercariImage.js'
@@ -20,6 +21,7 @@ import { printLabelImage, isBluetoothSupported } from '@/utils/btPrinter/index.j
 
 export default defineComponent({
   components: {
+    BundlePurchaseDialog,
     DesiredPriceDialog,
     YahooRequestDialog,
     Loading,
@@ -61,6 +63,9 @@ export default defineComponent({
       // 降价请求：来自通知流，后端读时并进列表（见 todos_price_offers.py）
       DesiredPriceOfferCreated: 'todos.kind.priceOffer',
       'Yahoo:dosdo': 'todos.kind.priceOffer',
+      // 合并购买：同上（见 todos_bundle_requests.py）
+      BundleRequestCreated: 'todos.kind.bundle',
+      'Yahoo:goere': 'todos.kind.bundle',
     }
 
     // 待回复（IncomingMessage）默认回复：分两种状态
@@ -252,6 +257,8 @@ export default defineComponent({
       CancellationRequestApprovedSeller: 'danger',
       DesiredPriceOfferCreated: 'warning',
       'Yahoo:dosdo': 'warning',
+      BundleRequestCreated: 'warning',
+      'Yahoo:goere': 'warning',
     }
 
     const list = ref([])
@@ -624,7 +631,8 @@ export default defineComponent({
       const seq = ++rowImageSeq
       let urls = []
       try {
-        const res = await todosApi.matchInventory(row?.item_id)
+        // 煤炉合并购买的通知不带商品 ID，没有可反查的对象
+        const res = row?.item_id ? await todosApi.matchInventory(row.item_id) : null
         const invs = Array.isArray(res?.inventory) ? res.inventory : []
         urls = [...new Set(invs.flatMap((inv) => (Array.isArray(inv?.images) ? inv.images : [])))]
       } catch (e) {
@@ -1990,8 +1998,8 @@ export default defineComponent({
       return Number(row?.mercari_created || row?.mercari_updated || 0)
     }
     function shipDeadlineTs(row) {
-      // 降价请求：倒计时到 24 小时过期为止，已完成的不显示
-      if (row?.source === 'price_offer') return row.is_delete ? 0 : Number(row.expire_at || 0)
+      // 降价请求 / 合并购买：倒计时到 24 小时过期为止，已完成的不显示
+      if (row?.source) return row.is_delete ? 0 : Number(row.expire_at || 0)
       // 仅对「待发货」行计算：shipping_duration 抓取时写入同交易的所有待办行，
       // 待回复/待评价行也带该值——那不是它们的期限，不显示倒计时也不参与排序
       // 虚拟发货完成的行也还挂着待发货的 title/kind，但発送までの日数 这条期限平台侧
@@ -2404,19 +2412,36 @@ export default defineComponent({
       }
     }
 
-    // 降价请求：打开与通知页同一个处理弹窗，处理完刷新列表（那条随即算完成）
-    const priceOfferDialog = reactive({ mercari: false, yahoo: false, row: null })
+    // 降价请求 / 合并购买：打开与通知页同一个处理弹窗，处理完刷新列表（那条随即算完成）
+    const priceOfferDialog = reactive({ mercari: false, bundle: false, yahoo: false, row: null })
     function openPriceOffer(row) {
       priceOfferDialog.row = row
       if (platformOf(row) === 'yahoo') priceOfferDialog.yahoo = true
+      else if (row.source === 'bundle_request') priceOfferDialog.bundle = true
       else priceOfferDialog.mercari = true
     }
     function onPriceOfferHandled() {
       load({ inPlace: true })
     }
-    /** 一件商品一行：「3 条请求 · ¥1,800~¥2,000」（雅虎通知不带报价，只有条数） */
-    function priceOfferSummary(row) {
-      const parts = [t('todos.priceOfferCount', { count: Number(row?.request_count || 0) })]
+    // 弹窗打开时就可能发现请求已结束并记为完成（合并购买还会补上商品与金额），关掉后重取一次
+    watch(() => priceOfferDialog.yahoo || priceOfferDialog.bundle, (open) => { if (!open) onPriceOfferHandled() })
+    /** 煤炉合并购买进任务队列：等它跑完再刷新 */
+    let bundleWaitAlive = true
+    onBeforeUnmount(() => { bundleWaitAlive = false })
+    async function onBundleSubmitted(task) {
+      await waitTask(task.id, { isAlive: () => bundleWaitAlive })
+      if (bundleWaitAlive) onPriceOfferHandled()
+    }
+    /**
+     * 降价请求：一件商品一行「3 条请求 · ¥1,800~¥2,000」（雅虎通知不带报价，只有条数）；
+     * 合并购买：「3 件商品 · ¥4,050」，没打开过弹窗的还不知道内容，返回空串；其余待办返回空串
+     */
+    function noticeSummary(row) {
+      if (!row?.source) return ''
+      const count = Number(row.request_count || 0)
+      const parts = []
+      if (row.source === 'price_offer') parts.push(t('todos.priceOfferCount', { count }))
+      else if (count) parts.push(t('todos.bundleItemCount', { count }))
       const yen = (n) => `¥${Number(n).toLocaleString('ja-JP')}`
       if (row?.price_min) {
         parts.push(row.price_max && row.price_max !== row.price_min
@@ -2427,7 +2452,7 @@ export default defineComponent({
     }
 
     function onProcess(row, { fromNav = false } = {}) {
-      if (row?.source === 'price_offer') {
+      if (row?.source) {
         openPriceOffer(row)
         return
       }
@@ -3673,8 +3698,8 @@ export default defineComponent({
 
     function buyerNameFromMessage(msg) {
       const s = String(msg || '')
-      // 「<买家名>さんが...」 / 「<买家名>さんに...」
-      const m = s.match(/^(.+?)さん[がにへ]/)
+      // 「<买家名>さんが...」 / 「<买家名>さんに...」 / 「<买家名>さんから...」
+      const m = s.match(/^(.+?)さん[がにへか]/)
       return m ? m[1].trim() : ''
     }
 
@@ -3699,7 +3724,8 @@ export default defineComponent({
     return {
       priceOfferDialog,
       onPriceOfferHandled,
-      priceOfferSummary,
+      onBundleSubmitted,
+      noticeSummary,
       computed,
       onBeforeUnmount,
       onMounted,

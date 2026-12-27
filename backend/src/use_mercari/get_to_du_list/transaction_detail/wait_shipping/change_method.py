@@ -52,14 +52,17 @@ def _pick_option_for_category(
             return o
     return None
 
-async def _click_change_method_entry(page: Any, *, timeout_ms: int = 8000) -> bool:
+async def _click_change_method_entry(page: Any) -> None:
     """点击交易页的「発送方法を変更する」入口。
 
     この要素は ``<a data-location="...change_shipping_method_button">`` という
     リンク（role=link）であり ``<button>`` ではない。data-location を最優先に、
     link/button/テキストへ順に回落しつつ、可視要素のみをクリックする。
+    等待时长与尺寸入口一致：浏览器刚冷启动时交易页渲染可能超过 8s。找不到则抛错并带上页面可见按钮。
     """
-    deadline = time.monotonic() + timeout_ms / 1000
+    from .shipping_select import _ENTRY_BUTTON_TIMEOUT_MS, _visible_button_texts
+
+    deadline = time.monotonic() + _ENTRY_BUTTON_TIMEOUT_MS / 1000
     while time.monotonic() < deadline:
         candidates = [
             page.locator('[data-location*="change_shipping_method_button"]'),
@@ -79,11 +82,14 @@ async def _click_change_method_entry(page: Any, *, timeout_ms: int = 8000) -> bo
                     if await el.is_visible():
                         await el.scroll_into_view_if_needed(timeout=1500)
                         await el.click()
-                        return True
+                        return
                 except Exception:
                     continue
         await asyncio.sleep(0.3)
-    return False
+    raise RuntimeError(
+        f"未找到「{_CHANGE_METHOD_BUTTON_TEXT}」入口（当前 URL: {page.url}）；"
+        f"页面可见按钮：{await _visible_button_texts(page)}"
+    )
 
 async def click_change_shipping_method(
     todo_id: int,
@@ -120,10 +126,7 @@ async def click_change_shipping_method(
         # 注意：交易页的「発送方法を変更する」是 <a> 链接（role=link），不是 <button>。
         # 因此 get_by_role("button") / button:has-text 都匹配不到。优先用稳定的 data-location，
         # 再回落到 link/button/任意可点元素的文本匹配，并做可视+轮询。
-        if not await _click_change_method_entry(page):
-            raise RuntimeError(
-                f"未找到「{_CHANGE_METHOD_BUTTON_TEXT}」入口（当前 URL: {page.url}）"
-            )
+        await _click_change_method_entry(page)
         report("click_button", "正在点击「発送方法を変更する」…")
         log.info("[shipping] 已点击「%s」 account_id=%s", _CHANGE_METHOD_BUTTON_TEXT, aid)
 
@@ -426,10 +429,7 @@ async def confirm_change_shipping_method(
         page = await mgr.active_tab_page(auto_key)
 
         report("locate_button", "正在定位「発送方法を変更する」…")
-        if not await _click_change_method_entry(page):
-            raise RuntimeError(
-                f"未找到「{_CHANGE_METHOD_BUTTON_TEXT}」入口（当前 URL: {page.url}）"
-            )
+        await _click_change_method_entry(page)
         report("click_button", "正在点击「発送方法を変更する」…")
         log.info("[shipping] 已点击「%s」 account_id=%s", _CHANGE_METHOD_BUTTON_TEXT, aid)
 

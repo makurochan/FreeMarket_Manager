@@ -172,8 +172,29 @@ async def yahoo_question_reply_endpoint(
 # ─────────── まとめ買いの相談 ───────────
 
 
+#: 雅虎的 status → 本地终态；OPEN 不在内 = 仍待处理
+_BULK_SETTLED = {"ACCEPT": "ACCEPTED", "ACCEPTED": "ACCEPTED", "DENIED": "REJECTED"}
+
+
+def _settle_bulk(account_id: int, bulk_request_id: str, state: str) -> None:
+    """记下终态，待办页那条合并购买随即算完成。"""
+    from ...todos.units.todos_bundle_requests import mark_bundle_settled
+
+    mark_bundle_settled(int(account_id), bulk_request_id, state)
+
+
 async def yahoo_bulk_detail_endpoint(bulk_request_id: str, account_id: int) -> Dict[str, Any]:
-    return await _call(account_id, lambda aid: nego.get_bulk_request(aid, bulk_request_id))
+    try:
+        bulk = await _call(account_id, lambda aid: nego.get_bulk_request(aid, bulk_request_id))
+    except HTTPException as exc:
+        # 过期 / 商品已变更 / 卖掉后雅虎不再返回详情，只回这句话
+        if "この相談は終了しました" in str(exc.detail):
+            _settle_bulk(account_id, bulk_request_id, "EXPIRED")
+        raise
+    state = _BULK_SETTLED.get(str(bulk.get("status") or "").strip().upper())
+    if state:
+        _settle_bulk(account_id, bulk_request_id, state)
+    return bulk
 
 
 async def yahoo_bulk_deny_endpoint(
@@ -182,6 +203,7 @@ async def yahoo_bulk_deny_endpoint(
     res = await _call(
         req.account_id, lambda aid: nego.deny_bulk_request(aid, bulk_request_id, req.reason)
     )
+    _settle_bulk(req.account_id, bulk_request_id, "REJECTED")
     return {"ok": True, "result": res}
 
 
@@ -200,4 +222,5 @@ async def yahoo_bulk_accept_endpoint(
             shipping_pref=req.shipping_pref,
         ),
     )
+    _settle_bulk(req.account_id, bulk_request_id, "ACCEPTED")
     return {"ok": True, "item": res}

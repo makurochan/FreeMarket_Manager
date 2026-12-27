@@ -71,6 +71,17 @@
           >{{ chipCount('desired_price') }}</span></div>
           <div
             class="search-filter-chip"
+            :class="{ 'search-filter-chip--active': filters.categories.includes('bundle') }"
+            role="button"
+            tabindex="0"
+            @click="selectFilterChip('bundle')"
+            @keyup.enter="selectFilterChip('bundle')"
+          >{{ t('todos.kind.bundle') }}<span
+            class="search-filter-chip__count"
+            :class="{ 'search-filter-chip__count--zero': !chipCount('bundle') }"
+          >{{ chipCount('bundle') }}</span></div>
+          <div
+            class="search-filter-chip"
             :class="{ 'search-filter-chip--active': filters.packed_only }"
             role="button"
             tabindex="0"
@@ -261,7 +272,7 @@
         <el-table-column :label="t('todos.colTitleMessage')" min-width="320" align="left" header-align="center">
           <template #default="{ row }">
             <div v-if="row.title" class="cell-title">{{ row.title }}</div>
-            <div v-if="row.source === 'price_offer'" class="cell-title">{{ priceOfferSummary(row) }}</div>
+            <div v-if="noticeSummary(row)" class="cell-title">{{ noticeSummary(row) }}</div>
             <div v-if="row.item_id" class="cell-itemid">
               <el-link :href="itemUrlOf(row)" target="_blank" type="primary" underline="never">
                 {{ row.item_id }}
@@ -411,8 +422,8 @@
                 <el-tag v-if="row.ship_qr_scanned_at" size="small" type="info" effect="plain">
                   {{ t('todos.scanned') }}
                 </el-tag>
-                <el-tag v-if="row.source === 'price_offer'" size="small" type="warning" effect="plain">
-                  {{ priceOfferSummary(row) }}
+                <el-tag v-if="noticeSummary(row)" size="small" type="warning" effect="plain">
+                  {{ noticeSummary(row) }}
                 </el-tag>
                 <el-tag v-if="row.is_delete" size="small" type="success" effect="plain">
                   {{ t('todos.done') }}
@@ -1861,10 +1872,18 @@
       :account-id="priceOfferDialog.row?.account_id || null"
       :notification-id="priceOfferDialog.row?.notification_id || null"
     />
+    <BundlePurchaseDialog
+      v-model="priceOfferDialog.bundle"
+      :bundle-id="priceOfferDialog.row?.bundle_id || ''"
+      :account-id="priceOfferDialog.row?.account_id || null"
+      :notification-id="priceOfferDialog.row?.notification_id || null"
+      @done="onBundleSubmitted"
+    />
     <YahooRequestDialog
       v-model="priceOfferDialog.yahoo"
-      mode="discount"
+      :mode="priceOfferDialog.row?.source === 'bundle_request' ? 'bulk' : 'discount'"
       :account-id="priceOfferDialog.row?.account_id || null"
+      :bulk-request-id="priceOfferDialog.row?.bundle_id || ''"
       :item-id="priceOfferDialog.row?.item_id || ''"
       :item-name="priceOfferDialog.row?.item_name || ''"
       @done="onPriceOfferHandled"
