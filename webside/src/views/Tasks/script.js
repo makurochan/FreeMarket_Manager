@@ -14,6 +14,8 @@ const POLL_IDLE_MS = 6000
 /** 执行通道，与后端 task_queue/registry.py::LANES 一致 */
 const LANES = ['mercari', 'yahoo', 'delivery', 'local']
 
+const STATUSES = ['pending', 'running', 'success', 'failed', 'canceled']
+
 export default defineComponent({
   components: { Loading },
   setup() {
@@ -24,6 +26,8 @@ export default defineComponent({
     const accounts = ref([])
     const taskTypes = ref({})
     const stats = ref({ pending: 0, running: 0, failed_recent: 0 })
+    /** 各通道正在执行的任务：{ lane: row }（通道内串行，最多一条） */
+    const runningByLane = ref({})
     const total = ref(0)
     const page = ref(1)
     const pageSize = ref(20)
@@ -91,6 +95,11 @@ export default defineComponent({
       onFilterChange()
     }
 
+    function toggleStatus(status) {
+      filters.value.status = filters.value.status === status ? '' : status
+      onFilterChange()
+    }
+
     function typeLabel(taskType) {
       return taskTypes.value[taskType] || taskType
     }
@@ -134,17 +143,33 @@ export default defineComponent({
       if (filters.value.account_id != null) params.account_id = filters.value.account_id
       if (filters.value.lane) params.lane = filters.value.lane
       try {
-        const [listRes, statsRes] = await Promise.all([
+        const [listRes, statsRes, runningRes] = await Promise.all([
           tasksApi.list(params),
-          tasksApi.stats()
+          tasksApi.stats(),
+          tasksApi.list({ status: 'running', page_size: 20 })
         ])
         if (!isLatest()) return
         list.value = listRes?.data?.items || []
         total.value = listRes?.data?.total || 0
         stats.value = statsRes?.data || { pending: 0, running: 0, failed_recent: 0 }
+        const running = runningRes?.data?.items || []
+        runningByLane.value = Object.fromEntries(running.map((r) => [r.lane, r]))
+        await refreshDetail([...list.value, ...running])
       } finally {
         if (!silent) loading.value = false
       }
+    }
+
+    /** 详情弹窗开着时跟着轮询更新；任务已不在当前页就单独取一次 */
+    async function refreshDetail(rows) {
+      const cur = detailRow.value
+      if (!detailVisible.value || !cur) return
+      let fresh = rows.find((r) => r.id === cur.id)
+      if (!fresh && (cur.status === 'pending' || cur.status === 'running')) {
+        fresh = (await tasksApi.detail(cur.id))?.data
+      }
+      // 等待期间可能已切到另一条任务
+      if (fresh && detailRow.value?.id === fresh.id) detailRow.value = fresh
     }
 
     let disposed = false
@@ -155,12 +180,17 @@ export default defineComponent({
       if (disposed) return // 离开页面时请求还在路上：不再排下一轮
       pollTimer = setTimeout(async () => {
         try {
-          await load({ silent: true })
+          if (!document.hidden) await load({ silent: true })
         } catch {
           /* 轮询失败忽略，下一轮继续 */
         }
         scheduleNextPoll()
       }, hasActive.value ? POLL_ACTIVE_MS : POLL_IDLE_MS)
+    }
+
+    /** 切回本标签页：后台期间没有轮询，立即补一次 */
+    function onVisibilityChange() {
+      if (!document.hidden) load({ silent: true }).catch(() => {})
     }
 
     function clearPoll() {
@@ -178,6 +208,15 @@ export default defineComponent({
     function openDetail(row) {
       detailRow.value = row
       detailVisible.value = true
+    }
+
+    async function openTask(id) {
+      try {
+        const res = await tasksApi.detail(id)
+        if (res?.data) openDetail(res.data)
+      } catch {
+        // 错误提示由 axios 拦截器统一弹出（如任务行已被定期清理）
+      }
     }
 
     /** 取消任务。执行中的会中断浏览器自动化，风险更高，用更重的确认文案。 */
@@ -230,32 +269,49 @@ export default defineComponent({
       }
     }
 
-    onMounted(async () => {
+    async function loadAccounts() {
       try {
         const res = await shopAccountApi.list({ page: 1, page_size: 500 })
         accounts.value = Array.isArray(res?.items) ? res.items : []
       } catch {
         accounts.value = []
       }
+    }
+
+    async function loadTypes() {
       try {
         const res = await tasksApi.types()
         taskTypes.value = res?.data || {}
       } catch {
         taskTypes.value = {}
       }
-      await load()
+    }
+
+    onMounted(async () => {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      loadAccounts()
+      loadTypes()
+      try {
+        await load()
+      } catch {
+        /* 首次加载失败也要继续轮询，否则页面不会自己恢复 */
+      }
       scheduleNextPoll()
     })
 
     onBeforeUnmount(() => {
       disposed = true
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       clearPoll()
     })
 
     return {
       t,
       LANES,
+      STATUSES,
       laneLabel,
+      runningByLane,
+      toggleStatus,
       toggleLane,
       list,
       loading,
@@ -278,6 +334,7 @@ export default defineComponent({
       load,
       onFilterChange,
       openDetail,
+      openTask,
       cancelTask,
       retryTask,
       retryingIds

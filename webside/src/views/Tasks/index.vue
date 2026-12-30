@@ -4,13 +4,6 @@
     <el-card shadow="never" class="search-card">
       <div class="search-row">
         <div class="search-left-group">
-          <el-select v-model="filters.status" :placeholder="t('tasks.statusFilter')" clearable @change="onFilterChange">
-            <el-option :label="t('tasks.statusPending')" value="pending" />
-            <el-option :label="t('tasks.statusRunning')" value="running" />
-            <el-option :label="t('tasks.statusSuccess')" value="success" />
-            <el-option :label="t('tasks.statusFailed')" value="failed" />
-            <el-option :label="t('tasks.statusCanceled')" value="canceled" />
-          </el-select>
           <el-select v-model="filters.lane" :placeholder="t('tasks.laneFilter')" clearable @change="onFilterChange">
             <el-option v-for="lane in LANES" :key="lane" :label="laneLabel(lane)" :value="lane" />
           </el-select>
@@ -24,8 +17,23 @@
       </div>
 
       <div class="task-summary">
-        <el-tag type="info" effect="plain" size="small">{{ t('tasks.summaryPending', { n: stats.pending }) }}</el-tag>
-        <el-tag type="warning" effect="plain" size="small">{{ t('tasks.summaryRunning', { n: stats.running }) }}</el-tag>
+        <div
+          v-for="s in STATUSES"
+          :key="s"
+          class="search-filter-chip"
+          :class="{ 'search-filter-chip--active': filters.status === s }"
+          role="button"
+          tabindex="0"
+          @click="toggleStatus(s)"
+          @keyup.enter="toggleStatus(s)"
+        >
+          {{ statusConfig[s].label }}
+          <span
+            v-if="s === 'pending' || s === 'running'"
+            class="search-filter-chip__count"
+            :class="{ 'search-filter-chip__count--zero': !stats[s] }"
+          >{{ stats[s] }}</span>
+        </div>
         <el-tag v-if="stats.failed_recent > 0" type="danger" effect="plain" size="small">
           {{ t('tasks.summaryFailed', { n: stats.failed_recent }) }}
         </el-tag>
@@ -39,12 +47,28 @@
           :class="{ 'lane-card--busy': lane.running > 0, 'lane-card--active': filters.lane === lane.lane }"
           @click="toggleLane(lane.lane)"
         >
-          <span class="lane-card__name">{{ laneLabel(lane.lane) }}</span>
-          <span class="lane-card__state">
-            <el-icon v-if="lane.running > 0" class="is-loading"><Loading /></el-icon>
-            {{ lane.running > 0 ? t('tasks.laneRunning') : t('tasks.laneIdle') }}
-          </span>
-          <span v-if="lane.pending > 0" class="lane-card__pending">{{ t('tasks.summaryPending', { n: lane.pending }) }}</span>
+          <div class="lane-card__head">
+            <span class="lane-card__name">{{ laneLabel(lane.lane) }}</span>
+            <span class="lane-card__state">
+              <el-icon v-if="lane.running > 0" class="is-loading"><Loading /></el-icon>
+              {{ lane.running > 0 ? t('tasks.laneRunning') : t('tasks.laneIdle') }}
+            </span>
+            <span v-if="lane.pending > 0" class="lane-card__pending">{{ t('tasks.summaryPending', { n: lane.pending }) }}</span>
+          </div>
+          <!-- 正在执行的任务：列表按最新在前排，排队多时它会被挤到后面几页 -->
+          <div
+            v-if="runningByLane[lane.lane]"
+            class="lane-card__task"
+            @click.stop="openDetail(runningByLane[lane.lane])"
+          >
+            <div class="lane-card__title">
+              <span>{{ runningByLane[lane.lane].title || runningByLane[lane.lane].task_type }}</span>
+              <span class="lane-card__dur">{{ durationText(runningByLane[lane.lane]) }}</span>
+            </div>
+            <div v-if="runningByLane[lane.lane].progress_label" class="lane-card__progress">
+              {{ runningByLane[lane.lane].progress_label }}
+            </div>
+          </div>
         </div>
       </div>
     </el-card>
@@ -90,7 +114,7 @@
           </span>
         </div>
 
-        <!-- 元信息：类型 / 账号 / 提交者 -->
+        <!-- 元信息：类型 / 账号 / 提交者 / 时间与耗时 -->
         <div class="task-card__meta">
           <span class="task-chip" :class="`task-chip--lane-${row.lane}`">{{ laneLabel(row.lane) }}</span>
           <span class="task-chip">{{ typeLabel(row.task_type) }}</span>
@@ -102,6 +126,13 @@
             class="task-chip"
             :class="isSystemTask(row) ? 'task-chip--system' : 'task-chip--ghost'"
           >{{ row.username }}</span>
+          <span v-if="row.retried_by > 0" class="task-chip task-chip--link" @click.stop="openTask(row.retried_by)">
+            {{ t('tasks.retriedAs', { id: row.retried_by }) }}
+          </span>
+          <span class="task-card__time">
+            {{ formatUnixSecLocal(row.created_at) }}
+            <template v-if="row.started_at"> · {{ durationText(row) }}</template>
+          </span>
         </div>
 
         <!-- 执行中：当前步骤 -->
@@ -116,12 +147,6 @@
         <!-- 成功：结果摘要（取自最后一次进度文案） -->
         <div v-else-if="row.status === 'success' && row.progress_label" class="task-card__done">
           {{ row.progress_label }}
-        </div>
-
-        <!-- 底部：时间与耗时 -->
-        <div class="task-card__foot">
-          <span>{{ formatUnixSecLocal(row.created_at) }}</span>
-          <span v-if="row.started_at" class="task-card__dur">{{ t('tasks.colDuration') }} {{ durationText(row) }}</span>
         </div>
       </div>
     </div>
@@ -149,8 +174,16 @@
           </el-descriptions-item>
           <el-descriptions-item :label="t('tasks.colType')">{{ typeLabel(detailRow.task_type) }}</el-descriptions-item>
           <el-descriptions-item :label="t('tasks.colLane')">{{ laneLabel(detailRow.lane) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('tasks.colAccount')">
+            {{ detailRow.account_name || (detailRow.account_id != null ? `#${detailRow.account_id}` : '-') }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('tasks.colUser')">{{ detailRow.username || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="t('tasks.colCreated')">{{ formatUnixSecLocal(detailRow.created_at) }}</el-descriptions-item>
           <el-descriptions-item :label="t('tasks.colDuration')">{{ durationText(detailRow) }}</el-descriptions-item>
           <el-descriptions-item :label="t('tasks.colTitle')" :span="2">{{ detailRow.title }}</el-descriptions-item>
+          <el-descriptions-item v-if="detailRow.status === 'running'" :label="t('tasks.colProgress')" :span="2">
+            {{ detailRow.progress_label || '-' }}
+          </el-descriptions-item>
         </el-descriptions>
 
         <div v-if="detailRow.error" class="detail-block">
@@ -161,7 +194,7 @@
           <div class="detail-label">{{ t('tasks.detailPayload') }}</div>
           <pre class="detail-pre">{{ jsonText(detailRow.payload) }}</pre>
         </div>
-        <div class="detail-block">
+        <div v-if="detailRow.result != null" class="detail-block">
           <div class="detail-label">{{ t('tasks.detailResult') }}</div>
           <pre class="detail-pre">{{ jsonText(detailRow.result) }}</pre>
         </div>

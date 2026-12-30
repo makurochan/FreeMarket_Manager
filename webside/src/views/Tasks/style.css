@@ -12,14 +12,12 @@
 /* ── 执行通道：通道内串行、通道间并行；点卡片按通道筛选 ── */
 .lane-summary {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 8px;
   margin-top: 10px;
 }
 .lane-card {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  min-width: 0;
   padding: 6px 10px;
   font-size: 12px;
   color: #7d8aa5;
@@ -32,6 +30,17 @@
 .lane-card:hover { border-color: #3b4c6b; }
 .lane-card--busy { color: #e6a23c; border-color: rgba(230, 162, 60, 0.45); }
 .lane-card--active { border-color: #409eff; box-shadow: 0 0 0 1px #409eff inset; }
+.lane-card__head { display: flex; align-items: center; gap: 8px; }
+.lane-card__task { margin-top: 6px; line-height: 1.5; }
+.lane-card__title { display: flex; gap: 8px; color: #e5e7eb; }
+.lane-card__title > span:first-child,
+.lane-card__progress {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lane-card__dur { flex: none; margin-left: auto; color: #a8b4ce; font-variant-numeric: tabular-nums; }
 .lane-card__name { color: #c8d2e6; font-weight: 600; }
 .lane-card__state { display: inline-flex; align-items: center; gap: 4px; }
 .lane-card__pending { margin-left: auto; color: #a8b4ce; }
@@ -122,6 +131,7 @@
   color: #7d8aa5;
   background: transparent;
 }
+.task-chip--link { color: #409eff; border-color: rgba(64, 158, 255, 0.4); }
 /* 各通道彼此并行，标个色好分辨（煤炉沿用默认色） */
 .task-chip--lane-yahoo { color: #f56c6c; border-color: rgba(245, 108, 108, 0.4); }
 .task-chip--lane-delivery { color: #67c23a; border-color: rgba(103, 194, 58, 0.4); }
@@ -148,23 +158,22 @@
   gap: 6px;
   color: #e6a23c;
 }
-.task-card__error { color: #f89a9a; }
+/* 出品失败的错误里拼着整段页面 URL 轨迹，列表里只露前两行，全文在详情 */
+.task-card__error {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: #f89a9a;
+}
 .task-card__done { color: #8fa3c0; }
 
-/* 底部时间行 */
-.task-card__foot {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 8px;
+/* 提交时间与耗时：排在元信息行右侧 */
+.task-card__time {
+  margin-left: auto;
   font-size: 12px;
   color: #6b7a94;
   font-variant-numeric: tabular-nums;
-}
-.task-card__dur::before {
-  content: '·';
-  margin-right: 12px;
-  color: #3a4456;
 }
 
 /* 窄屏：标题允许换行 */

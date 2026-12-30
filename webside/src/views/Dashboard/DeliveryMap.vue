@@ -247,7 +247,7 @@ function labelData(rows, reg) {
       name: r.key,
       value: reg.points[r.key],
       symbolSize: 1 + (9 * (all.length - i)) / all.length,
-      text: `${String(reg.names[r.key] || r.key).replace(/(?<=..)[都府県]$/, '')}\n${props.formatValue(r.count)}`,
+      text: `${String(reg.names[r.key] || r.key).replace(/^(..+)[都府県]$/, '$1')}\n${props.formatValue(r.count)}`,
     }))
 }
 
