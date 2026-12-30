@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ....db_manage.database import DatabaseManager
 from ....db_manage.models.orders.order_outbound_line import LINE_INVENTORY_JOINS, inv_col
+from ....db_manage.models.todos.wait_reply import WAIT_REPLY_DUP_COND
 from ....task_queue.registry import TODOS_SHIP_CODE
 from . import todos_bundle_requests as _bundles
 from . import todos_price_offers as _price_offers
@@ -275,6 +276,8 @@ def _build_todo_where(
         if not include_deleted:
             where.append("COALESCE(t.[is_delete], 0) = 0")
             where.append(f"NOT ({_RETURN_ADDRESS_DUP_COND})")
+        # 同一笔交易的多条买家来信只显示最新一条（见 models/todos/wait_reply.py）
+        where.append(f"NOT ({WAIT_REPLY_DUP_COND})")
         if packed_only:
             where.append(f"({_PACKED_COND})")
         else:

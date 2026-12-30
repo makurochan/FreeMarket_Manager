@@ -6,8 +6,9 @@
 
 1. **只走 ``revise_on_sale_item``。** 它已经按 ``shop_accounts.platform`` 分派煤炉 / 雅虎，
    并把煤炉的 ``1/2/3`` 映射成雅虎的枚举，这里不再有第二份平台分支。
-2. **商品按账号分组**：组间并发（各账号的浏览器/串行队列本就互不相干），组内严格逐件，
-   每件之间随机等待 ``BULK_SHIPPING_DURATION_ITEM_DELAY_MIN_SEC`` ~ ``..._MAX_SEC``
+2. **煤炉、雅虎各一条任务**（提交时由 ``split_platforms`` 拆开，各走自己的执行通道、互不等待）；
+   一条任务内账号依次进行、严格逐件——煤炉的 MITM 截获文件不分账号，不能多账号并行。
+   同一账号每件之间随机等待 ``BULK_SHIPPING_DURATION_ITEM_DELAY_MIN_SEC`` ~ ``..._MAX_SEC``
    （默认 30/90 秒）——限速按账号计，因为被平台盯上的是单账号的连续快速操作。
    sleep 同时是取消点：任务页「取消」可中断整批。
 3. **幂等**：目标集合每次按当前数据库重算，只取 ``shipping_duration_id`` 不等于目标的行，
@@ -77,6 +78,20 @@ def resolve_seller_id(account_id: Optional[int]) -> Optional[str]:
     if not sid:
         raise ValueError(f"账号#{account_id} 还没有卖家ID，无法按账号筛选在售商品")
     return sid
+
+
+def split_platforms(account_id: Optional[int], platform: Optional[str]) -> List[str]:
+    """本次提交要排哪几个平台的任务：选了平台就是它，选了账号就是账号所属平台，都没选 = 各一条。"""
+    plat = normalize_platform(platform)
+    if plat:
+        return [plat]
+    if account_id is None:
+        return ["mercari", "yahoo"]
+    from .db_manage.models.shop_accounts.shop_account import ShopAccountModel
+
+    acc = ShopAccountModel.find_by_id(id=int(account_id))
+    is_yahoo = str(getattr(acc, "platform", "") or "").strip().lower() == "yahoo"
+    return ["yahoo" if is_yahoo else "mercari"]
 
 
 def scope_label(seller_id: Optional[str], platform: Optional[str], account_name: str = "") -> str:
@@ -232,10 +247,7 @@ async def _apply_one(account_key: str, item_id: str, target: str) -> None:
 def _group_by_account(
     targets: List[Dict[str, Any]], stats: Dict[str, Any]
 ) -> Dict[str, Dict[str, Any]]:
-    """按账号分组；解析不到账号的就地计入 skipped。
-
-    分组在并发**之前**一次做完：账号解析是同步 DB 查询，留在协程里做只会让缓存变成竞态。
-    """
+    """按账号分组；解析不到账号的就地计入 skipped。"""
     cache: Dict[str, tuple] = {}
     groups: Dict[str, Dict[str, Any]] = {}
     for row in targets:
@@ -260,7 +272,7 @@ async def run(
 ) -> Dict[str, Any]:
     """把范围内所有「时效 ≠ 目标」的在售商品逐件改成目标时效。
 
-    多个账号同时进行，单个账号内逐件并在两件之间随机等待。返回统计；有失败时由调用方
+    账号依次进行，同一账号的两件之间随机等待。返回统计；有失败时由调用方
     抛错让任务落 failed（统计写在错误文案里），再提交一次即可只重跑剩下的。
     """
     say = report or (lambda step, label: None)
@@ -291,12 +303,9 @@ async def run(
     if not pending:
         return stats
 
-    say("scan", f"共 {pending} 件待修改，{len(groups)} 个账号同时进行")
-    # 进度是全局计数：多个账号并发写同一个任务行，标签里带上账号名才看得出是谁在动
+    say("scan", f"共 {pending} 件待修改，{len(groups)} 个账号依次进行")
     done = 0
-
-    async def _run_account(account_key: str, group: Dict[str, Any]) -> None:
-        nonlocal done
+    for account_key, group in groups.items():
         rows = group["rows"]
         who = group["name"]
         for idx, row in enumerate(rows):
@@ -304,35 +313,25 @@ async def run(
             try:
                 await _apply_one(account_key, iid, tgt)
                 stats["ok"] += 1
+                result = "已修改"
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 单件失败不影响同账号的其余商品
+            except Exception as exc:  # noqa: BLE001 单件失败不影响其余商品
                 detail = str(getattr(exc, "detail", "") or exc) or exc.__class__.__name__
                 log.warning(
                     "[shipping_duration] 修改失败 account=%s item=%s: %s", who, iid, detail
                 )
                 stats["failed"] += 1
                 stats["errors"].append({"item_id": iid, "account": who, "error": detail})
+                result = "修改失败"
 
             done += 1
-            say("apply", f"[{done}/{pending}] {who}：已修改 {row['name'] or iid}")
+            say("apply", f"[{done}/{pending}] {who}：{result} {row['name'] or iid}")
 
-            # 随机间隔：同一账号连续操作过快才是风险，因此按账号计。最后一件之后不再等待。
+            # 随机间隔：同一账号连续操作过快才是风险，因此按账号计。该账号最后一件之后不再等待。
             if idx < len(rows) - 1:
                 wait = next_delay_sec()
                 say("wait", f"[{done}/{pending}] {who}：等待 {wait:.0f} 秒后继续…")
                 await asyncio.sleep(wait)
-
-    # return_exceptions=True：某个账号意外整条崩掉时，其余账号继续跑完而不是被连坐取消。
-    # 任务被用户取消时 gather 仍会把取消向下传给每个账号协程（停在它们的 sleep 上）。
-    results = await asyncio.gather(
-        *(_run_account(k, g) for k, g in groups.items()), return_exceptions=True
-    )
-    for account_key, res in zip(groups.keys(), results):
-        if isinstance(res, Exception):
-            who = groups[account_key]["name"]
-            log.exception("[shipping_duration] 账号 %s 整体失败", who, exc_info=res)
-            stats["failed"] += 1
-            stats["errors"].append({"account": who, "error": str(res) or res.__class__.__name__})
 
     return stats

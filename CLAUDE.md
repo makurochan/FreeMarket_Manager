@@ -1587,13 +1587,13 @@ the message instead of `404: …`.
 
 系统配置页的另一个整批操作：把「平台 / 账号」范围内**全部**在售商品的 発送までの日数 改成
 同一个值。和在售页的批量修改是同一件事的两个尺度（那里按勾选逐件提交）。执行体是任务队列的
-**一条** `system.shipping_duration` 任务（不是 N 条 `on_sale.revise`）——限速循环必须由同一个循环控制。
+`system.shipping_duration` 任务，**煤炉 / 雅虎各一条**（`split_platforms` 在提交时拆开，去重键按平台，各走自己的通道）（不是 N 条 `on_sale.revise`）——限速循环必须由同一个循环控制。
 
 - **不含第二份平台分支**：单件走 `revise_on_sale_item`，它已按 `shop_accounts.platform` 分派
-  煤炉 / 雅虎，并把煤炉的 `1/2/3` 映射成雅虎枚举。商品按账号分组：**组间并发**（各账号的浏览器/串行队列
-  本就互不相干），**组内逐件**，每件之间随机等待 `BULK_SHIPPING_DURATION_ITEM_DELAY_MIN_SEC` ~ `..._MAX_SEC`
+  煤炉 / 雅虎，并把煤炉的 `1/2/3` 映射成雅虎枚举。一条任务内**账号依次、逐件进行**（煤炉 MITM 截获文件
+  不分账号，不能多账号并行），同一账号每件之间随机等待 `BULK_SHIPPING_DURATION_ITEM_DELAY_MIN_SEC` ~ `..._MAX_SEC`
   （默认 30/90 秒）——限速按账号计，因为被平台盯上的是单账号的连续快速操作。sleep 同时是取消点。
-  注意整条任务会长时间占住任务队列的浏览器通道。
+  注意任务会长时间占住所属平台的浏览器通道。
 - **范围含 `status='stop'`**：两个平台的编辑页在暂停出售状态下同样能改该字段，漏掉它们会让
   「一键」名不副实。拍卖商品**一起改**（与在售页批量改价禁选拍卖的口径不同，那条限制是为改价）。
 - **幂等靠本地 `shipping_duration_id`**：目标集合每次只取「本地时效 ≠ 目标」的行，所以修改成功后
@@ -1894,8 +1894,8 @@ Each run writes a `system_logs` row (category `database`).
   メルカリ's QR scanner page and go straight to pushing the re-encoded code. Kill switch for a hook
   into a third-party page that cannot be tested from here. See Task Queue above.
 - `BULK_SHIPPING_DURATION_ITEM_DELAY_MIN_SEC` / `..._MAX_SEC` (default 30 / 90): random wait between
-  two items **of the same account** in the 一键修改发货时效 batch; different accounts run in parallel
-  and are not paced against each other. See 一键修改发货时效 above.
+  two items **of the same account** in the 一键修改发货时效 batch; accounts on one platform run one after
+  another, and Mercari / Yahoo are separate tasks. See 一键修改发货时效 above.
 - `WEB_DRIVE_QUEUE_IDLE_CLOSE_SEC` / `WEB_DRIVE_PROFILE_RELEASE_DELAY_SEC` / `WEB_DRIVE_PROFILES_DIR` / `WEB_DRIVE_LAUNCH_RETRY_DELAYS_SEC` / `MERCARI_BROWSER_TASK_TIMEOUT_SEC`: Playwright session lifetime, profile storage and retry tuning.
 - `WEB_DRIVE_FORCE_HEADED_DEBUG`: Force **every** automation browser headed. Fallback only — the
   switch lives in the `[config]` table (`web_drive_force_headed_debug`, System 配置 → 自动化浏览器,

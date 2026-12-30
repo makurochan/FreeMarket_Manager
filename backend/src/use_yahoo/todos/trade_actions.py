@@ -28,6 +28,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from ...db_manage.database import DatabaseManager
 from ...db_manage.models.todos.todo_item import TodoItemModel
+from ...db_manage.models.todos.wait_reply import finalize_older_wait_replies
 from ...web_drive.yahoo_trade import (
     fetch_ship_state,
     normalize_carrier,
@@ -479,7 +480,13 @@ def _finalize_wait_reply_todo(todo_id: int) -> bool:
     todo = TodoItemModel.find_by_id(id=int(todo_id))
     if not todo or (getattr(todo, "kind", "") or "").strip() != _WAIT_REPLY_KIND:
         return False
-    return _soft_delete_todo(todo, "待回复", todo_id)
+    done = _soft_delete_todo(todo, "待回复", todo_id)
+    if done:
+        try:
+            finalize_older_wait_replies(todo)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[yahoo_trade] 同交易其余待回复收尾失败 todo_id=%s：%s", todo_id, exc)
+    return done
 
 
 def _finalize_shipped_todo(todo_id: int) -> bool:

@@ -7,6 +7,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 from .....db_manage.models.todos.todo_item import TodoItemModel
+from .....db_manage.models.todos.wait_reply import finalize_older_wait_replies
 from .....web_drive.core.manager import get_web_drive_manager
 from .....web_drive.core.mitm_session import mitm_automation_browser
 from .....web_drive.core.paths import mercari_todo_key
@@ -187,6 +188,7 @@ async def send_transaction_message(
             todo.shipped_finalized = 1
             todo.synced_at = int(time.time() * 1000)
             todo.save()
+            finalize_older_wait_replies(todo)
             log.info("[reply] IncomingMessage 已软删 todo_id=%s", todo_id)
         except Exception as exc:
             log.warning("[reply] 软删 todo 失败: %s", exc)

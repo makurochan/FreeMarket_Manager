@@ -424,8 +424,8 @@ _SPECS: Dict[str, TaskSpec] = {
     SYSTEM_SHIPPING_DURATION: TaskSpec(
         task_type=SYSTEM_SHIPPING_DURATION,
         label_zh="一键修改发货时效",
-        # 改的是同一批在售商品，同时只允许排一条（重试也走这条去重位）
-        dedup_key=lambda p: SYSTEM_SHIPPING_DURATION,
+        # 煤炉 / 雅虎各排一条、互不占位；同平台改的是同一批在售商品，同时只允许一条
+        dedup_key=lambda p: f"{SYSTEM_SHIPPING_DURATION}:{p.get('platform') or 'all'}",
         title=lambda p: "一键修改发货时效：" + _shipping_duration_scope(p),
     ),
     SYSTEM_BARCODE_HISTORY: TaskSpec(

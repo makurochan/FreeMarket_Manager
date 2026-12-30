@@ -186,7 +186,7 @@ export default {
       alreadyCount: '已是该时效 {n} 件',
       apply: '一键修改',
       confirmTitle: '一键修改发货时效',
-      confirmMsg: '将把 {n} 件在售商品（含暂停出售）的发货时效逐件改为「{name}」。多个账号同时进行，同一账号每件之间随机等待 30~90 秒，件数多时耗时以小时计，进度可在任务页查看。是否继续？',
+      confirmMsg: '将把 {n} 件在售商品（含暂停出售）的发货时效逐件改为「{name}」。煤炉、雅虎各排一条任务分开执行，同平台的账号依次进行，同一账号每件之间随机等待 30~90 秒，件数多时耗时以小时计，进度可在任务页查看。是否继续？',
       submitted: '已提交，进度请在任务页查看',
     },
     // 代购用户：「购入商品」归属人下拉的取值来源，与能登录系统的 users 是两张表
@@ -672,7 +672,7 @@ export default {
       alreadyCount: '変更不要 {n} 件',
       apply: '一括変更',
       confirmTitle: '発送までの日数を一括変更',
-      confirmMsg: '出品中・停止中の {n} 件の発送までの日数を1件ずつ「{name}」に変更します。複数アカウントは同時に進行し、同一アカウント内では1件ごとに 30〜90 秒ランダムに待つため、件数が多いと数時間かかります。進捗はタスクページで確認できます。続行しますか？',
+      confirmMsg: '出品中・停止中の {n} 件の発送までの日数を1件ずつ「{name}」に変更します。メルカリと Yahoo!フリマは別々のタスクで実行し、同じプラットフォームのアカウントは順番に処理します。同一アカウント内では1件ごとに 30〜90 秒ランダムに待つため、件数が多いと数時間かかります。進捗はタスクページで確認できます。続行しますか？',
       submitted: '送信しました。進捗はタスクページで確認してください',
     },
     proxyUsers: {
@@ -1156,7 +1156,7 @@ export default {
       alreadyCount: '{n} already set',
       apply: 'Apply to all',
       confirmTitle: 'Bulk change shipping time',
-      confirmMsg: 'This changes the shipping time of {n} listed items (including suspended ones) to "{name}", one by one. Accounts run in parallel, but within one account it waits a random 30–90s between items, so a large catalog takes hours — watch progress on the Tasks page. Continue?',
+      confirmMsg: 'This changes the shipping time of {n} listed items (including suspended ones) to "{name}", one by one. Mercari and Yahoo run as separate tasks; accounts on the same platform run one after another, and within one account it waits a random 30–90s between items, so a large catalog takes hours — watch progress on the Tasks page. Continue?',
       submitted: 'Submitted — watch progress on the Tasks page',
     },
     proxyUsers: {
