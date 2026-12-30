@@ -1579,7 +1579,8 @@ the message instead of `404: …`.
   identity in `system.db` `task_queue_last_db`): a copied DB carries tasks the original already executed.
 - On restart, `running` tasks are marked failed but their listing reservations are **kept**
   (released only by the TTL sweep) — a hard crash cannot tell whether 出品する was already
-  clicked, and browser automation is never auto-retried.
+  clicked, and tasks are never re-run automatically after a restart. The one in-run retry: `handle_listing` redoes a
+  listing **once** when it aborted while filling the form (`_can_auto_retry`) — never once the submit button was involved.
 
 **卖家删除商品评论** (`get_notifications/item_comment/item_comment_delete.py`, comment dialog): the item page's comment row has a delete icon → `confirm-delete-comment-dialog` (buttons [削除, キャンセル]) → POST `/comments/seller_delete`. The DOM carries no comment id, so the row is located by its normalized text and must match **exactly one** row; success = re-captured `items/get` no longer has the comment (or shows it as seller-deleted: `user.status=dead`, empty name). Not run live yet; behind the mobile-aligned-UI flag the icon may sit in an overflow menu, in which case it fails loudly. The orders page's reply box dispatches on `orders.platform`: Yahoo orders go through `web_drive/yahoo_trade.send_yahoo_trade_message` and a send that can't be confirmed is a 400 (the Mercari sender would open `jp.mercari.com/transaction/z…`). The PayPay balance endpoint needs `shop-accounts:edit` (the group's GETs are otherwise open to everyone). Mercari's own balance (`/v1/get_balance`, Merpay) and replies to 事务局 messages (`help.jp.mercari.com/cases`, a separate app) are **not** implemented.
 

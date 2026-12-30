@@ -176,7 +176,19 @@ async def post_to_market(
             report("switch", "检查出品页 Switch 开关状态…")
             try:
                 switch_loc = page.locator(f"xpath={SWITCH_INPUT_XPATH}")
-                await switch_loc.first.wait_for(state="attached", timeout=element_timeout_ms)
+                # 登录令牌过期时煤炉会静默重新授权（sell/create → auth/callback → sell/create），
+                # 表单要等跳回来才渲染，跳转本身就能吃掉大半等待时间。等待期间页面跳转过
+                # 就从头再等一次；没跳转过则是真的找不到元素，原样抛出。
+                for retries_left in (2, 1, 0):
+                    navs_before = len(url_trail)
+                    try:
+                        await switch_loc.first.wait_for(
+                            state="attached", timeout=element_timeout_ms
+                        )
+                        break
+                    except Exception:
+                        if not retries_left or len(url_trail) == navs_before:
+                            raise
                 aria_checked = await switch_loc.first.get_attribute("aria-checked")
                 result["switch_checked"] = aria_checked
                 if (aria_checked or "").lower() == "true":

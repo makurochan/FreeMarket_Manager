@@ -68,6 +68,18 @@ def _collect_failures(data: Dict[str, Any]) -> List[str]:
     return out
 
 
+def _can_auto_retry(data: Dict[str, Any]) -> bool:
+    """这次失败能否自动重做：只认「填表阶段中止、还没碰出品按钮」。
+
+    ``submit_error`` 虽按未挂牌处理，但点击抛错时请求也可能已发出，自动重做有重复上架的风险；
+    ``submit_rejected`` 是平台校验拒绝，重做结果一样。这两种都留给人工判断。
+    """
+    return data.get("aborted") is True and not any(
+        data.get(k)
+        for k in ("submitted", "submit_clicked", "submit_uncertain", "submit_rejected", "submit_error")
+    )
+
+
 def _account_name(account_id: Optional[int]) -> Optional[str]:
     if account_id is None:
         return None
@@ -203,14 +215,32 @@ async def handle_listing(task: Dict[str, Any]) -> Dict[str, Any]:
             progress_job_id=jid,
         )
         # wait_for_lock=True：出品锁被自动补挂占用时排队等待，而不是像 HTTP 入口那样 409
-        try:
-            res = await post_to_market(body, background_caller=False, wait_for_lock=True)
-        except HTTPException as exc:
-            # 入口校验（如商品类型未配置分类位置、账号无效）在任何浏览器动作之前抛出，确未挂牌
-            raise ListingNotSubmittedError(str(exc.detail)) from exc
+        async def _attempt() -> Dict[str, Any]:
+            try:
+                res = await post_to_market(body, background_caller=False, wait_for_lock=True)
+            except HTTPException as exc:
+                # 入口校验（如商品类型未配置分类位置、账号无效）在任何浏览器动作之前抛出，确未挂牌
+                raise ListingNotSubmittedError(str(exc.detail)) from exc
+            d = (res or {}).get("data") if isinstance(res, dict) else None
+            return d if isinstance(d, dict) else {}
 
-    data = (res or {}).get("data") if isinstance(res, dict) else None
-    data = data if isinstance(data, dict) else {}
+        data = await _attempt()
+        retried = _can_auto_retry(data)
+        if retried:
+            first_failures = _collect_failures(data)
+            _log_listing(
+                "warning",
+                f"出品失败，自动重试 1 次：{body.name}（¥{body.price}）"
+                + (f"：{'；'.join(first_failures)}" if first_failures else ""),
+                account_id,
+                {
+                    "task_id": task["id"],
+                    "inventory_ids": inventory_ids,
+                    "failures": first_failures,
+                    "url_trail": [str(x) for x in (data.get("url_trail") or [])],
+                },
+            )
+            data = await _attempt()
 
     submitted = data.get("submitted") is True
     # 已点过「出品する」但结果未确认：挂牌可能已生成，绝不能当失败重来。
@@ -268,7 +298,8 @@ async def handle_listing(task: Dict[str, Any]) -> Dict[str, Any]:
         # 失败时 data 不落库，只有这条 error 可见——页面 URL 轨迹必须拼在这里才看得到
         trail_text = ("\n页面URL轨迹：\n" + "\n".join(url_trail[-30:])) if url_trail else ""
         raise ListingNotSubmittedError(
-            "出品未完成：" + ("；".join(failures) if failures else "未点击出品按钮") + trail_text
+            ("出品未完成（已自动重试 1 次）：" if retried else "出品未完成：")
+            + ("；".join(failures) if failures else "未点击出品按钮") + trail_text
         )
 
     return {

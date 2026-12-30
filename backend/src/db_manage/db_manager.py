@@ -969,7 +969,7 @@ class DBManager:
         try:
             from ..inventory_barcode.variant import migrate_variant_codes
             stats = migrate_variant_codes()
-            if stats["renamed"] or stats["base_filled"]:
+            if any(stats.values()):
                 print(f"[OK] 条码款式号迁移: {stats}")
         except Exception as e:  # noqa: BLE001
             print(f"[WARN] 条码款式号迁移失败: {e}")
